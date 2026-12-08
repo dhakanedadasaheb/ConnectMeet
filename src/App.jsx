@@ -1,8 +1,8 @@
 import { Toaster } from 'react-hot-toast'
 import { Navigate, Route, Routes } from 'react-router-dom'
-import MeetingNotes from './components/meetings/MeetingNotes'
 import ProtectedLayout from './components/ProtectedLayout'
 import ProtectedRoute from './components/ProtectedRoute'
+import AllMeetingNotes from './pages/AllMeetingNotes'
 import Chatbot from './pages/Chatbot'
 import Dashboard from './pages/Dashboard'
 import Login from './pages/Login'
@@ -22,7 +22,7 @@ const App = () => {
             <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/sessions" element={<Sessions />} />
             <Route path="/recordings" element={<Recordings />} />
-            <Route path="/notes" element={<MeetingNotes />} />
+            <Route path="/notes" element={<AllMeetingNotes />} />
             <Route path="/chatbot" element={<Chatbot />} />
           </Route>
           <Route path="/meeting/:meetingId" element={<MeetingRoom />} />

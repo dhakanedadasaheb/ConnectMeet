@@ -1,4 +1,5 @@
 
+import { useAuth } from '@clerk/react'
 import {
   CheckCircle2,
   Copy,
@@ -10,99 +11,180 @@ import {
   Sparkles,
   X
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import toast from 'react-hot-toast'
 
-const MeetingSummary = ({ meetingId, onClose, transcript = '', messages = [] }) => {
-  const [isGenerated, setIsGenerated] = useState(false)
-  const [loading, setLoading] = useState(false)
-  const timerRef = useRef(null)
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080/api'
 
-  const summary = useMemo(() => ({
-    overview: 'This meeting focused on project progress, development tasks, current challenges and the next steps for the team.',
-    points: [
-      'Discussed the current project development progress.',
-      'Reviewed completed features and pending tasks.',
-      'Discussed technical problems and possible solutions.',
-      'Planned the next development activities.'
-    ],
-    decisions: [
-      'Continue development according to the project plan.',
-      'Complete pending tasks before the next meeting.',
-      'Review progress in the next team meeting.'
-    ],
-    actions: [
-      { task: 'Complete pending development tasks', owner: 'Team' },
-      { task: 'Review and test completed features', owner: 'Developers' },
-      { task: 'Prepare progress update', owner: 'Team Lead' }
-    ]
-  }), [])
+const MeetingSummary = ({
+  meetingId,
+  onClose,
+  transcript = '',
+  messages = []
+}) => {
+  const { getToken } = useAuth()
+
+  const [summary, setSummary] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [generating, setGenerating] = useState(false)
+  const [copied, setCopied] = useState(false)
 
   const meetingContent = useMemo(() => {
-    const messageText = messages.map(message => {
-      const sender = message.senderName || message.name || 'Participant'
-      const content = message.text || message.message || ''
-      return content ? `${sender}: ${content}` : ''
-    }).filter(Boolean).join('\n')
+    const content = []
 
-    return [transcript, messageText].filter(Boolean).join('\n')
+    if (typeof transcript === 'string' && transcript.trim()) {
+      content.push('MEETING TRANSCRIPT:\n' + transcript.trim())
+    }
+
+    const messageList = Array.isArray(messages)
+      ? messages
+      : Array.isArray(messages?.messages)
+        ? messages.messages
+        : []
+
+    const chatContent = messageList
+      .map((item) => {
+        if (typeof item === 'string') {
+          return item.trim()
+        }
+
+        const sender =
+          item?.senderName ||
+          item?.sender_name ||
+          item?.name ||
+          item?.userName ||
+          item?.sender?.name ||
+          'Participant'
+
+        const message =
+          item?.text ||
+          item?.message ||
+          item?.content ||
+          item?.messageContent ||
+          item?.message_content ||
+          ''
+
+        if (typeof message !== 'string' || !message.trim()) {
+          return ''
+        }
+
+        return `${sender}: ${message.trim()}`
+      })
+      .filter(Boolean)
+
+    if (chatContent.length > 0) {
+      content.push('MEETING CHAT MESSAGES:\n' + chatContent.join('\n'))
+    }
+
+    return content.join('\n\n')
   }, [transcript, messages])
 
   useEffect(() => {
-    return () => {
-      if (timerRef.current) {
-        clearTimeout(timerRef.current)
+    const fetchSummary = async () => {
+      if (!meetingId) return
+
+      try {
+        setLoading(true)
+
+        const token = await getToken()
+
+        const response = await fetch(
+          `${API_BASE_URL}/meetings/${meetingId}/summary`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            }
+          }
+        )
+
+        if (!response.ok) {
+          const errorText = await response.text()
+          throw new Error(errorText || 'Failed to load meeting summary')
+        }
+
+        const data = await response.json()
+
+        setSummary(data.summaryContent || '')
+      } catch (error) {
+        console.error('Fetch summary error:', error)
+        toast.error('Unable to load saved summary')
+      } finally {
+        setLoading(false)
       }
     }
-  }, [])
 
-  const generateSummary = () => {
-    if (loading) return
+    fetchSummary()
+  }, [meetingId, getToken])
 
-    setLoading(true)
-
-    if (timerRef.current) {
-      clearTimeout(timerRef.current)
+  const generateSummary = async () => {
+    if (!meetingId) {
+      toast.error('Meeting ID is missing')
+      return
     }
 
-    timerRef.current = setTimeout(() => {
-      setIsGenerated(true)
-      setLoading(false)
-      timerRef.current = null
-      toast.success('Meeting summary preview generated')
-    }, 800)
-  }
+    if (!meetingContent.trim()) {
+      console.log('Messages received:', messages)
+      console.log('Transcript received:', transcript)
+      console.log('Generated meeting content:', meetingContent)
 
-  const getSummaryText = () => {
-    return `
-CONNECTMEET - MEETING SUMMARY
+      toast.error('No meeting transcript or chat messages available')
+      return
+    }
 
-Meeting ID: ${meetingId || 'Unknown'}
+    try {
+      setGenerating(true)
 
-${meetingContent ? 'MEETING CONTENT WAS PROVIDED' : 'SAMPLE PREVIEW - NO MEETING TRANSCRIPT PROVIDED'}
+      const token = await getToken()
 
-OVERVIEW
-${summary.overview}
+      const response = await fetch(
+        `${API_BASE_URL}/meetings/${meetingId}/summary`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            meetingContent
+          })
+        }
+      )
 
-KEY DISCUSSION POINTS
-${summary.points.map((point, index) => `${index + 1}. ${point}`).join('\n')}
+      if (!response.ok) {
+        const errorText = await response.text()
+        throw new Error(errorText || 'Failed to generate summary')
+      }
 
-DECISIONS
-${summary.decisions.map((decision, index) => `${index + 1}. ${decision}`).join('\n')}
+      const data = await response.json()
 
-ACTION ITEMS
-${summary.actions.map((item, index) => `${index + 1}. ${item.task} - ${item.owner}`).join('\n')}
-`
+      if (!data.summaryContent) {
+        throw new Error('The server returned an empty summary')
+      }
+
+      setSummary(data.summaryContent)
+      toast.success('Meeting summary generated and saved')
+    } catch (error) {
+      console.error('Generate summary error:', error)
+      toast.error(error.message || 'Unable to generate meeting summary')
+    } finally {
+      setGenerating(false)
+    }
   }
 
   const copySummary = async () => {
-    try {
-      if (!navigator.clipboard?.writeText) {
-        throw new Error('Clipboard not supported')
-      }
+    if (!summary.trim()) {
+      toast.error('No summary available to copy')
+      return
+    }
 
-      await navigator.clipboard.writeText(getSummaryText())
-      toast.success('Summary copied!')
+    try {
+      await navigator.clipboard.writeText(summary)
+      setCopied(true)
+      toast.success('Summary copied')
+
+      setTimeout(() => setCopied(false), 2000)
     } catch (error) {
       console.error('Copy summary error:', error)
       toast.error('Unable to copy summary')
@@ -110,214 +192,149 @@ ${summary.actions.map((item, index) => `${index + 1}. ${item.task} - ${item.owne
   }
 
   const downloadSummary = () => {
-    try {
-      const blob = new Blob([getSummaryText()], {
-        type: 'text/plain;charset=utf-8'
-      })
-
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-
-      link.href = url
-      link.download = `ConnectMeet-Summary-${meetingId || 'meeting'}.txt`
-
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
-      toast.success('Summary downloaded!')
-    } catch (error) {
-      console.error('Download summary error:', error)
-      toast.error('Unable to download summary')
+    if (!summary.trim()) {
+      toast.error('No summary available to download')
+      return
     }
+
+    const blob = new Blob([summary], {
+      type: 'text/plain;charset=utf-8'
+    })
+
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+
+    link.href = url
+    link.download = `meeting-summary-${meetingId}.txt`
+
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+
+    URL.revokeObjectURL(url)
+    toast.success('Summary downloaded')
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-      <div className="bg-white w-full max-w-3xl max-h-[90vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
-
-        <div className="bg-gradient-to-r from-indigo-600 to-purple-600 text-white p-5 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="bg-white/20 p-2 rounded-xl">
-              <Sparkles size={24} />
-            </div>
-
-            <div>
-              <h2 className="text-xl font-semibold">AI Meeting Summary</h2>
-              <p className="text-sm text-indigo-100">
-                Meeting ID: {meetingId || 'Unknown'}
-              </p>
-            </div>
+    <div className="flex h-full min-h-0 flex-col bg-white text-gray-800 dark:bg-gray-900 dark:text-gray-100">
+      <div className="flex items-center justify-between border-b border-gray-200 p-4 dark:border-gray-700">
+        <div className="flex items-center gap-3">
+          <div className="rounded-lg bg-purple-100 p-2 dark:bg-purple-900/40">
+            <Sparkles className="h-5 w-5 text-purple-600 dark:text-purple-400" />
           </div>
 
-          <button
-            onClick={onClose}
-            className="p-2 hover:bg-white/20 rounded-lg"
-            aria-label="Close meeting summary"
-          >
-            <X size={22} />
-          </button>
+          <div>
+            <h2 className="text-lg font-semibold">Meeting Summary</h2>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              AI-generated meeting insights
+            </p>
+          </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6">
-          {!isGenerated ? (
-            <div className="min-h-[350px] flex flex-col items-center justify-center text-center">
-              <div className="bg-indigo-50 p-6 rounded-full mb-5">
-                <FileText size={45} className="text-indigo-600" />
-              </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-lg p-2 transition hover:bg-gray-100 dark:hover:bg-gray-800"
+          aria-label="Close summary"
+        >
+          <X className="h-5 w-5" />
+        </button>
+      </div>
 
-              <h3 className="text-xl font-semibold text-slate-800">
-                Generate Meeting Summary
-              </h3>
-
-              <p className="text-slate-500 mt-2 max-w-md">
-                Generate a summary preview containing key points,
-                decisions and action items from your meeting.
-              </p>
-
-              <button
-                onClick={generateSummary}
-                disabled={loading}
-                className="mt-6 flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white px-6 py-3 rounded-xl font-medium"
-              >
-                {loading ? (
-                  <>
-                    <RefreshCw size={18} className="animate-spin" />
-                    Preparing...
-                  </>
-                ) : (
-                  <>
-                    <Sparkles size={18} />
-                    Generate Summary
-                  </>
-                )}
-              </button>
-
-              <p className="text-xs text-slate-400 mt-4">
-                {meetingContent
-                  ? 'Meeting transcript or messages detected. AI processing is not connected yet.'
-                  : 'Frontend preview using sample meeting data'}
-              </p>
+      <div className="flex-1 overflow-y-auto p-4">
+        {loading ? (
+          <div className="flex h-48 items-center justify-center">
+            <RefreshCw className="h-6 w-6 animate-spin text-purple-600" />
+            <span className="ml-3 text-sm text-gray-500">
+              Loading saved summary...
+            </span>
+          </div>
+        ) : summary ? (
+          <div className="space-y-4">
+            <div className="flex items-center gap-2 text-sm font-medium text-green-600">
+              <CheckCircle2 className="h-4 w-4" />
+              Summary available
             </div>
-          ) : (
-            <div className="space-y-6">
-              <section>
-                <div className="flex items-center gap-2 mb-3">
-                  <FileText className="text-indigo-600" size={21} />
-                  <h3 className="font-semibold text-slate-800">
-                    Meeting Overview
-                  </h3>
-                </div>
 
-                <p className="bg-indigo-50 text-slate-700 p-4 rounded-xl leading-7">
-                  {summary.overview}
-                </p>
-              </section>
-
-              <section>
-                <div className="flex items-center gap-2 mb-3">
-                  <ListChecks className="text-blue-600" size={21} />
-                  <h3 className="font-semibold text-slate-800">
-                    Key Discussion Points
-                  </h3>
-                </div>
-
-                <div className="space-y-3">
-                  {summary.points.map((point, index) => (
-                    <div key={index} className="flex gap-3 text-slate-600">
-                      <span className="bg-blue-100 text-blue-700 size-7 flex items-center justify-center rounded-full text-sm shrink-0">
-                        {index + 1}
-                      </span>
-                      <p className="pt-1">{point}</p>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              <section>
-                <div className="flex items-center gap-2 mb-3">
-                  <Lightbulb className="text-amber-500" size={21} />
-                  <h3 className="font-semibold text-slate-800">
-                    Important Decisions
-                  </h3>
-                </div>
-
-                <div className="bg-amber-50 p-4 rounded-xl space-y-3">
-                  {summary.decisions.map((decision, index) => (
-                    <div key={index} className="flex gap-2 text-slate-700">
-                      <CheckCircle2
-                        size={18}
-                        className="text-amber-600 shrink-0 mt-1"
-                      />
-                      <p>{decision}</p>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              <section>
-                <div className="flex items-center gap-2 mb-3">
-                  <CheckCircle2 className="text-green-600" size={21} />
-                  <h3 className="font-semibold text-slate-800">
-                    Action Items
-                  </h3>
-                </div>
-
-                <div className="border border-slate-200 rounded-xl overflow-hidden">
-                  {summary.actions.map((item, index) => (
-                    <div
-                      key={index}
-                      className="p-4 flex items-center justify-between gap-3 border-b last:border-b-0 border-slate-200"
-                    >
-                      <div className="flex items-center gap-3">
-                        <span className="text-sm text-slate-400">
-                          {index + 1}.
-                        </span>
-                        <p className="text-slate-700">{item.task}</p>
-                      </div>
-
-                      <span className="text-xs bg-green-50 text-green-700 px-3 py-1 rounded-full whitespace-nowrap">
-                        {item.owner}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </section>
+            <div className="whitespace-pre-wrap rounded-xl border border-gray-200 bg-gray-50 p-4 text-sm leading-7 dark:border-gray-700 dark:bg-gray-800">
+              {summary}
             </div>
-          )}
-        </div>
-
-        {isGenerated && (
-          <div className="border-t border-slate-200 p-4 flex flex-wrap justify-between gap-3">
-            <button
-              onClick={generateSummary}
-              disabled={loading}
-              className="flex items-center gap-2 text-slate-600 hover:text-indigo-600 px-3 py-2 disabled:opacity-50"
-            >
-              <RefreshCw size={17} className={loading ? 'animate-spin' : ''} />
-              Regenerate
-            </button>
-
-            <div className="flex gap-2">
-              <button
-                onClick={copySummary}
-                className="flex items-center gap-2 border border-slate-300 px-4 py-2 rounded-lg hover:bg-slate-50"
-              >
-                <Copy size={17} />
-                Copy
-              </button>
-
-              <button
-                onClick={downloadSummary}
-                className="flex items-center gap-2 bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700"
-              >
-                <Download size={17} />
-                Download
-              </button>
+          </div>
+        ) : (
+          <div className="flex min-h-64 flex-col items-center justify-center text-center">
+            <div className="mb-4 rounded-full bg-purple-100 p-4 dark:bg-purple-900/40">
+              <FileText className="h-8 w-8 text-purple-600 dark:text-purple-400" />
             </div>
+
+            <h3 className="text-lg font-semibold">
+              No Summary Generated Yet
+            </h3>
+
+            <p className="mt-2 max-w-sm text-sm text-gray-500 dark:text-gray-400">
+              Generate a summary from the available meeting transcript and chat
+              messages.
+            </p>
           </div>
         )}
+      </div>
+
+      <div className="border-t border-gray-200 p-4 dark:border-gray-700">
+        <div className="mb-3 flex items-center justify-between text-xs text-gray-500">
+          <span className="flex items-center gap-1">
+            <Lightbulb className="h-3.5 w-3.5" />
+            Gemini AI
+          </span>
+
+          <span className="flex items-center gap-1">
+            <ListChecks className="h-3.5 w-3.5" />
+            {Array.isArray(messages) ? messages.length : 0} chat messages
+          </span>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={generateSummary}
+            disabled={generating || loading}
+            className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-purple-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-purple-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {generating ? (
+              <>
+                <RefreshCw className="h-4 w-4 animate-spin" />
+                Generating...
+              </>
+            ) : (
+              <>
+                <Sparkles className="h-4 w-4" />
+                {summary ? 'Regenerate Summary' : 'Generate Summary'}
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={copySummary}
+            disabled={!summary || generating}
+            className="flex items-center justify-center gap-2 rounded-lg border border-gray-300 px-3 py-2.5 text-sm transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:hover:bg-gray-800"
+            title="Copy summary"
+          >
+            {copied ? (
+              <CheckCircle2 className="h-4 w-4" />
+            ) : (
+              <Copy className="h-4 w-4" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={downloadSummary}
+            disabled={!summary || generating}
+            className="flex items-center justify-center gap-2 rounded-lg border border-gray-300 px-3 py-2.5 text-sm transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:hover:bg-gray-800"
+            title="Download summary"
+          >
+            <Download className="h-4 w-4" />
+          </button>
+        </div>
       </div>
     </div>
   )

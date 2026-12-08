@@ -1,4 +1,3 @@
-
 import {
   BarChart3,
   Hand,
@@ -18,7 +17,9 @@ const MeetingInteractions = ({
   onUpdateHand,
   sharedHandRaised = false,
   sharedPoll = null,
-  onUpdatePoll
+  onUpdatePoll,
+  raisedHands = [],
+  recentReactions = []
 }) => {
   const [handRaised, setHandRaised] = useState(sharedHandRaised)
   const [activeTab, setActiveTab] = useState('reactions')
@@ -33,29 +34,45 @@ const MeetingInteractions = ({
 
   useEffect(() => {
     setPoll(sharedPoll)
+    setSelectedVote(null)
   }, [sharedPoll])
 
   const handleReaction = (emoji) => {
-    onSendReaction?.(emoji)
+    const sent = onSendReaction?.(emoji)
+
+    if (sent === false) {
+      toast.error('Unable to send reaction. Check your connection.')
+      return
+    }
+
     toast.success(`You reacted ${emoji}`)
   }
 
   const handleRaiseHand = () => {
     const nextValue = !handRaised
+
     setHandRaised(nextValue)
-    onUpdateHand?.(nextValue)
+
+    const sent = onUpdateHand?.(nextValue)
+
+    if (sent === false) {
+      setHandRaised(!nextValue)
+      toast.error('Unable to update hand. Check your connection.')
+      return
+    }
+
     toast.success(nextValue ? 'Hand raised' : 'Hand lowered')
   }
 
   const addOption = () => {
     if (pollOptions.length < 5) {
-      setPollOptions(prev => [...prev, ''])
+      setPollOptions(previous => [...previous, ''])
     }
   }
 
   const updateOption = (index, value) => {
-    setPollOptions(prev =>
-      prev.map((option, i) => i === index ? value : option)
+    setPollOptions(previous =>
+      previous.map((option, i) => i === index ? value : option)
     )
   }
 
@@ -84,7 +101,14 @@ const MeetingInteractions = ({
     }
 
     setPoll(newPoll)
-    onUpdatePoll?.(newPoll)
+
+    const sent = onUpdatePoll?.(newPoll)
+
+    if (sent === false) {
+      toast.error('Unable to share poll. Check your connection.')
+      return
+    }
+
     setSelectedVote(null)
     setPollQuestion('')
     setPollOptions(['', ''])
@@ -119,6 +143,7 @@ const MeetingInteractions = ({
     if (!poll) return
 
     const newPoll = { ...poll, closed: true }
+
     setPoll(newPoll)
     onUpdatePoll?.(newPoll)
     toast.success('Poll closed')
@@ -131,6 +156,7 @@ const MeetingInteractions = ({
   return (
     <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
       <div className="bg-white w-full max-w-xl max-h-[90vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+
         <div className="bg-slate-900 text-white p-5 flex items-center justify-between">
           <div>
             <h2 className="text-lg font-semibold">Meeting Interactions</h2>
@@ -139,7 +165,10 @@ const MeetingInteractions = ({
             </p>
           </div>
 
-          <button onClick={onClose} className="p-2 hover:bg-slate-700 rounded-lg">
+          <button
+            onClick={onClose}
+            className="p-2 hover:bg-slate-700 rounded-lg"
+          >
             <X size={22} />
           </button>
         </div>
@@ -171,8 +200,10 @@ const MeetingInteractions = ({
         </div>
 
         <div className="p-5 overflow-y-auto flex-1">
+
           {activeTab === 'reactions' && (
             <div className="space-y-6">
+
               <section>
                 <h3 className="font-semibold text-slate-800 mb-3">
                   Raise Hand
@@ -189,6 +220,35 @@ const MeetingInteractions = ({
                   <Hand size={22} />
                   {handRaised ? 'Lower Hand' : 'Raise Hand'}
                 </button>
+
+                <div className="mt-4">
+                  <h4 className="text-sm font-semibold text-slate-700 mb-2">
+                    Participants with raised hands ({raisedHands.length})
+                  </h4>
+
+                  {raisedHands.length === 0 ? (
+                    <p className="text-sm text-slate-400">
+                      No hands raised yet.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {raisedHands.map(participant => (
+                        <div
+                          key={participant.userId}
+                          className="flex items-center gap-3 p-3 bg-amber-50 rounded-lg"
+                        >
+                          <Hand size={18} className="text-amber-600" />
+                          <span className="text-sm font-medium text-slate-700">
+                            {participant.name}
+                          </span>
+                          <span className="ml-auto text-xs text-amber-700">
+                            Raised hand
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </section>
 
               <section>
@@ -208,11 +268,39 @@ const MeetingInteractions = ({
                   ))}
                 </div>
               </section>
+
+              <section>
+                <h3 className="font-semibold text-slate-800 mb-3">
+                  Recent Meeting Reactions
+                </h3>
+
+                {recentReactions.length === 0 ? (
+                  <p className="text-sm text-slate-400">
+                    No reactions yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {recentReactions.slice(-10).reverse().map(reaction => (
+                      <div
+                        key={reaction.id}
+                        className="flex items-center gap-3 p-3 bg-slate-50 rounded-lg"
+                      >
+                        <span className="text-2xl">{reaction.emoji}</span>
+                        <span className="text-sm text-slate-700">
+                          {reaction.name}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
             </div>
           )}
 
           {activeTab === 'polls' && (
             <div className="space-y-6">
+
               <section>
                 <h3 className="font-semibold text-slate-800 mb-3">
                   Create a Poll
@@ -259,6 +347,7 @@ const MeetingInteractions = ({
 
               {poll && (
                 <section className="border rounded-xl p-4">
+
                   <div className="flex justify-between items-start gap-3 mb-4">
                     <div>
                       <h3 className="font-semibold text-slate-800">
@@ -317,7 +406,9 @@ const MeetingInteractions = ({
                         <div key={index}>
                           <div className="flex justify-between text-sm mb-1">
                             <span className="text-slate-700">{option}</span>
-                            <span className="text-slate-500">{percentage}%</span>
+                            <span className="text-slate-500">
+                              {percentage}%
+                            </span>
                           </div>
 
                           <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
@@ -339,10 +430,13 @@ const MeetingInteractions = ({
                       Close Poll
                     </button>
                   )}
+
                 </section>
               )}
+
             </div>
           )}
+
         </div>
       </div>
     </div>

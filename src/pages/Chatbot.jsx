@@ -1,17 +1,21 @@
 
+import { useAuth } from '@clerk/react'
 import {
-    Bot,
-    FileText,
-    Lightbulb,
-    MessageCircle,
-    Plus,
-    Send,
-    Sparkles,
-    Trash2,
-    User,
-    Video
+  Bot,
+  FileText,
+  Lightbulb,
+  MessageCircle,
+  Plus,
+  Send,
+  Sparkles,
+  Trash2,
+  User,
+  Video
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import toast from 'react-hot-toast'
+
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080/api'
 
 const suggestions = [
   {
@@ -37,6 +41,8 @@ const suggestions = [
 ]
 
 const Chatbot = () => {
+  const { getToken } = useAuth()
+
   const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
   const [isTyping, setIsTyping] = useState(false)
@@ -50,50 +56,17 @@ const Chatbot = () => {
     })
   }, [messages, isTyping])
 
-  const generateResponse = (message) => {
-    const text = message.toLowerCase()
-
-    if (text.includes('meeting')) {
-      return 'ConnectMeet helps you create and join online meetings, communicate through real-time chat, share your screen, collaborate using the whiteboard, and record meetings.'
-    }
-
-    if (text.includes('summary')) {
-      return 'A meeting summary helps you understand the important discussion points, decisions, and action items from a meeting. You can use the meeting transcription to prepare a summary.'
-    }
-
-    if (text.includes('record')) {
-      return 'ConnectMeet supports meeting recording features. You can use the recording functionality during a meeting to save important discussions. Check the Recordings section for available saved recordings.'
-    }
-
-    if (text.includes('whiteboard')) {
-      return 'The ConnectMeet whiteboard allows meeting participants to collaborate visually, share ideas, draw diagrams, and explain concepts during a meeting.'
-    }
-
-    if (text.includes('screen')) {
-      return 'You can use screen sharing during a meeting to present your desktop, demonstrate an application, or explain your work to other participants.'
-    }
-
-    if (text.includes('chat')) {
-      return 'ConnectMeet provides real-time meeting chat so participants can exchange messages during an active meeting.'
-    }
-
-    if (text.includes('hello') || text.includes('hi')) {
-      return 'Hello! Welcome to ConnectMeet AI Assistant. How can I help you today?'
-    }
-
-    if (text.includes('help')) {
-      return 'I can help you understand ConnectMeet features, meetings, recordings, screen sharing, whiteboards, and meeting productivity.'
-    }
-
-    return 'Thanks for your question! I am the ConnectMeet assistant. I can currently provide basic guidance about meetings, recordings, screen sharing, whiteboards, and ConnectMeet features. For more advanced AI answers, connect this chatbot to your AI backend.'
-  }
-
-  const handleSend = (e) => {
+  const handleSend = async (e, selectedMessage) => {
     e?.preventDefault()
 
-    const cleanMessage = input.trim()
+    const cleanMessage = (selectedMessage ?? input).trim()
 
     if (!cleanMessage || isTyping) return
+
+    const previousHistory = messages.map((item) => ({
+      role: item.role,
+      content: item.content
+    }))
 
     const userMessage = {
       id: Date.now(),
@@ -105,32 +78,76 @@ const Chatbot = () => {
     setInput('')
     setIsTyping(true)
 
-    setTimeout(() => {
-      const response = generateResponse(cleanMessage)
+    try {
+      const token = await getToken()
+
+      if (!token) {
+        throw new Error('Authentication token not available. Please sign in again.')
+      }
+
+      const response = await fetch(`${API_URL}/chatbot`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          message: cleanMessage,
+          history: previousHistory
+        })
+      })
+
+      const data = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(
+          data.error ||
+          data.message ||
+          `Chatbot request failed (${response.status}).`
+        )
+      }
+
+      if (!data.reply || !data.reply.trim()) {
+        throw new Error('Gemini returned an empty response.')
+      }
 
       setMessages((prev) => [
         ...prev,
         {
           id: Date.now() + 1,
           role: 'assistant',
-          content: response
+          content: data.reply
         }
       ])
 
+    } catch (error) {
+      console.error('ConnectMeet chatbot error:', error)
+
+      toast.error(error.message || 'Unable to connect to Gemini.')
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: Date.now() + 1,
+          role: 'assistant',
+          content: 'Sorry, I could not get a response. Please check your connection and try again.'
+        }
+      ])
+    } finally {
       setIsTyping(false)
-    }, 900)
+    }
   }
 
   const handleNewChat = () => {
+    if (isTyping) return
+
     setMessages([])
     setInput('')
-    setIsTyping(false)
     inputRef.current?.focus()
   }
 
   const handleSuggestion = (text) => {
-    setInput(text)
-    inputRef.current?.focus()
+    handleSend(null, text)
   }
 
   return (
@@ -162,7 +179,8 @@ const Chatbot = () => {
 
           <button
             onClick={handleNewChat}
-            className='flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-white hover:bg-primary-hover transition-all text-sm font-medium'
+            disabled={isTyping}
+            className='flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-white hover:bg-primary-hover transition-all text-sm font-medium disabled:opacity-50'
           >
             <Plus size={17} />
             <span className='hidden sm:inline'>New Chat</span>
@@ -202,7 +220,8 @@ const Chatbot = () => {
                     <button
                       key={index}
                       onClick={() => handleSuggestion(item.description)}
-                      className='text-left p-5 rounded-2xl border border-slate-200 hover:border-primary/50 hover:bg-primary/5 transition-all group'
+                      disabled={isTyping}
+                      className='text-left p-5 rounded-2xl border border-slate-200 hover:border-primary/50 hover:bg-primary/5 transition-all group disabled:opacity-50'
                     >
 
                       <div className='flex items-center gap-3 mb-3'>
@@ -306,6 +325,7 @@ const Chatbot = () => {
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 disabled={isTyping}
+                maxLength={4000}
                 className='flex-1 min-w-0 px-3 py-3 text-sm text-slate-800 outline-none bg-transparent placeholder:text-slate-400'
               />
 
@@ -330,7 +350,8 @@ const Chatbot = () => {
                 <button
                   type='button'
                   onClick={handleNewChat}
-                  className='flex items-center gap-1.5 text-xs text-slate-400 hover:text-red-500 transition-colors'
+                  disabled={isTyping}
+                  className='flex items-center gap-1.5 text-xs text-slate-400 hover:text-red-500 transition-colors disabled:opacity-50'
                 >
                   <Trash2 size={13} />
                   Clear chat

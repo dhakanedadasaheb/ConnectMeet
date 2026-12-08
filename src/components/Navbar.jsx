@@ -28,9 +28,7 @@ const Navbar = () => {
 
   return (
     <div className="w-full max-w-305 mx-auto bg-white/90 backdrop-blur xl:rounded-b-xl sticky top-0 px-6 z-40 py-4 flex items-center justify-between border border-slate-200">
-
       <div className="flex items-center gap-6">
-
         <Link to="/dashboard" className="flex items-center gap-1.5">
           <img src="/logo.svg" alt="GoogleMeet logo" className="size-6.5" />
           <span className="text-2xl font-medium tracking-tight text-slate-900">
@@ -40,7 +38,6 @@ const Navbar = () => {
 
         {isSignedIn && (
           <nav className="hidden md:flex items-center gap-1.5 ml-2">
-
             <Link to="/dashboard" className={navClass('/dashboard')}>
               <LayoutDashboardIcon className="w-3.5 h-3.5" />
               Dashboard
@@ -65,7 +62,6 @@ const Navbar = () => {
               <BotIcon className="w-3.5 h-3.5" />
               Chatbot
             </Link>
-
           </nav>
         )}
       </div>
@@ -78,7 +74,6 @@ const Navbar = () => {
           <UserButton afterSignOutUrl="/login" />
         </div>
       )}
-
     </div>
   )
 }

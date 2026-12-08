@@ -1,3 +1,4 @@
+
 import { useCallback, useEffect, useRef, useState } from "react"
 
 const WS_URL = import.meta.env.VITE_WS_URL || "ws://localhost:8080/ws"
@@ -7,6 +8,20 @@ const ICE_SERVERS = {
         { urls: "stun:stun.l.google.com:19302" },
         { urls: "stun:stun1.l.google.com:19302" }
     ]
+}
+
+const AUDIO_CONSTRAINTS = {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+    sampleRate: { ideal: 48000 },
+    channelCount: { ideal: 1 }
+}
+
+const VIDEO_CONSTRAINTS = {
+    width: { ideal: 1280 },
+    height: { ideal: 720 },
+    frameRate: { ideal: 30 }
 }
 
 const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
@@ -30,6 +45,7 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
     const videoEnabledRef = useRef(true)
     const screenSharingRef = useRef(false)
     const mountedRef = useRef(false)
+    const screenStartRef = useRef(false)
 
     useEffect(() => {
         onMeetingEndedRef.current = onMeetingEnded
@@ -108,79 +124,50 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
     }, [])
 
     const getVideoSender = useCallback((peer) => {
-        const videoSender = peer.getSenders().find(
+        return peer.getSenders().find(
             sender => sender.track?.kind === "video"
-        )
-        if (videoSender) return videoSender
-
-        const videoTransceiver = peer.getTransceivers().find(
-            transceiver =>
-                transceiver.sender?.track?.kind === "video" ||
-                transceiver.receiver?.track?.kind === "video"
-        )
-        return videoTransceiver?.sender || null
+        ) || peer.getTransceivers().find(
+            transceiver => transceiver.receiver?.track?.kind === "video"
+        )?.sender || null
     }, [])
 
     const addPendingCandidates = useCallback(async (userId, peer) => {
         const candidates = pendingCandidatesRef.current.get(userId) || []
-
         pendingCandidatesRef.current.delete(userId)
 
         for (const candidate of candidates) {
             try {
-                await peer.addIceCandidate(
-                    new RTCIceCandidate(candidate)
-                )
+                await peer.addIceCandidate(new RTCIceCandidate(candidate))
             } catch (error) {
                 console.error("Pending ICE error:", error)
             }
         }
     }, [])
 
-    const createOffer = useCallback(async (userId, name) => {
-        const peer = createPeer(userId, name)
-
-        if (!peer || peer.signalingState !== "stable") return
-
-        try {
-            const offer = await peer.createOffer()
-            await peer.setLocalDescription(offer)
-
-            sendSignal({
-                type: "offer",
-                targetId: userId,
-                offer: peer.localDescription
-            })
-        } catch (error) {
-            console.error("Create offer error:", error)
-        }
-    }, [sendSignal])
-
     const createPeer = useCallback((userId, name) => {
         if (!userId || userId === userIdRef.current) return null
 
         const existingPeer = peersRef.current.get(userId)
-
         if (existingPeer) return existingPeer
 
         const peer = new RTCPeerConnection(ICE_SERVERS)
-
         peersRef.current.set(userId, peer)
 
         const stream = localStreamRef.current
-        const activeScreenTrack =
-            screenStreamRef.current?.getVideoTracks()[0] || null
+        const screenTrack = screenStreamRef.current?.getVideoTracks()[0]
 
         if (stream) {
-            stream.getTracks().forEach(track => {
-                if (track.kind === "video" && activeScreenTrack) {
-                    peer.addTrack(activeScreenTrack, screenStreamRef.current)
-                } else {
-                    peer.addTrack(track, stream)
-                }
+            stream.getAudioTracks().forEach(track => {
+                peer.addTrack(track, stream)
             })
-        } else if (activeScreenTrack) {
-            peer.addTrack(activeScreenTrack, screenStreamRef.current)
+
+            if (screenTrack) {
+                peer.addTrack(screenTrack, screenStreamRef.current)
+            } else {
+                stream.getVideoTracks().forEach(track => {
+                    peer.addTrack(track, stream)
+                })
+            }
         }
 
         if (!getVideoSender(peer)) {
@@ -201,14 +188,14 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
             let remoteStream = remoteStreamsRef.current.get(userId)
 
             if (!remoteStream) {
-                remoteStream = event.streams?.[0] || new MediaStream()
+                remoteStream = new MediaStream()
                 remoteStreamsRef.current.set(userId, remoteStream)
             }
 
             if (event.track.kind === "video") {
-                remoteStream.getVideoTracks().forEach(existingTrack => {
-                    if (existingTrack.id !== event.track.id) {
-                        remoteStream.removeTrack(existingTrack)
+                remoteStream.getVideoTracks().forEach(track => {
+                    if (track.id !== event.track.id) {
+                        remoteStream.removeTrack(track)
                     }
                 })
             }
@@ -227,15 +214,6 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
 
             event.track.onunmute = () => {
                 updateRemote(userId, {
-                    name: name || "Participant",
-                    stream: remoteStream,
-                    streamVersion: Date.now()
-                })
-            }
-
-            event.track.onended = () => {
-                updateRemote(userId, {
-                    name: name || "Participant",
                     stream: remoteStream,
                     streamVersion: Date.now()
                 })
@@ -243,36 +221,42 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
         }
 
         peer.onconnectionstatechange = () => {
-            console.log(
-                "Peer connection:",
-                userId,
-                peer.connectionState
-            )
+            console.log("Peer connection:", userId, peer.connectionState)
 
-            if (peer.connectionState === "failed") {
-                console.error("Peer connection failed:", userId)
-                removePeer(userId)
-            }
-
-            if (peer.connectionState === "closed") {
+            if (
+                peer.connectionState === "failed" ||
+                peer.connectionState === "closed"
+            ) {
                 removePeer(userId)
             }
         }
 
         peer.oniceconnectionstatechange = () => {
-            console.log(
-                "ICE connection:",
-                userId,
-                peer.iceConnectionState
-            )
+            console.log("ICE connection:", userId, peer.iceConnectionState)
         }
 
-        updateRemote(userId, {
-            name: name || "Participant"
-        })
+        updateRemote(userId, { name: name || "Participant" })
 
         return peer
     }, [sendSignal, updateRemote, removePeer, getVideoSender])
+
+    const createOffer = useCallback(async (userId, name) => {
+        const peer = createPeer(userId, name)
+        if (!peer || peer.signalingState !== "stable") return
+
+        try {
+            const offer = await peer.createOffer()
+            await peer.setLocalDescription(offer)
+
+            sendSignal({
+                type: "offer",
+                targetId: userId,
+                offer: peer.localDescription
+            })
+        } catch (error) {
+            console.error("Create offer error:", error)
+        }
+    }, [createPeer, sendSignal])
 
     const handleSignal = useCallback(async (message) => {
         const senderId = message.senderId
@@ -286,40 +270,23 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
             message.type === "participants" ||
             message.type === "participant-list"
         ) {
-            const participants = message.participants || []
+            for (const participant of message.participants || []) {
+                const id = participant.userId || participant.id
 
-            for (const participant of participants) {
-                const participantId =
-                    participant.userId || participant.id
+                if (!id || id === userIdRef.current) continue
 
-                if (
-                    !participantId ||
-                    participantId === userIdRef.current
-                ) {
-                    continue
-                }
-
-                updateRemote(participantId, {
+                updateRemote(id, {
                     name: participant.name || "Participant"
                 })
 
                 if (
-                    String(userIdRef.current).localeCompare(
-                        String(participantId)
-                    ) < 0
+                    String(userIdRef.current).localeCompare(String(id)) < 0
                 ) {
-                    await createOffer(
-                        participantId,
-                        participant.name
-                    )
+                    await createOffer(id, participant.name)
                 } else {
-                    createPeer(
-                        participantId,
-                        participant.name
-                    )
+                    createPeer(id, participant.name)
                 }
             }
-
             return
         }
 
@@ -339,7 +306,6 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
             } else {
                 createPeer(senderId, message.name)
             }
-
             return
         }
 
@@ -351,20 +317,15 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
         if (
             message.targetId &&
             String(message.targetId) !== String(userIdRef.current)
-        ) {
-            return
-        }
+        ) return
 
         if (message.type === "offer") {
             const peer = createPeer(senderId, message.name)
-
             if (!peer || !message.offer) return
 
             try {
                 if (peer.signalingState !== "stable") {
-                    await peer.setLocalDescription({
-                        type: "rollback"
-                    })
+                    await peer.setLocalDescription({ type: "rollback" })
                 }
 
                 await peer.setRemoteDescription(
@@ -374,7 +335,6 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
                 await addPendingCandidates(senderId, peer)
 
                 const answer = await peer.createAnswer()
-
                 await peer.setLocalDescription(answer)
 
                 sendSignal({
@@ -385,25 +345,21 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
             } catch (error) {
                 console.error("Handle offer error:", error)
             }
-
             return
         }
 
         if (message.type === "answer") {
             const peer = peersRef.current.get(senderId)
-
             if (!peer || !message.answer) return
 
             try {
                 await peer.setRemoteDescription(
                     new RTCSessionDescription(message.answer)
                 )
-
                 await addPendingCandidates(senderId, peer)
             } catch (error) {
                 console.error("Handle answer error:", error)
             }
-
             return
         }
 
@@ -428,7 +384,6 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
             } catch (error) {
                 console.error("Add ICE candidate error:", error)
             }
-
             return
         }
 
@@ -453,38 +408,26 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
 
         let cancelled = false
         let socket = null
-
         mountedRef.current = true
 
         const startMeeting = async () => {
             try {
-                let stream
-
                 if (!navigator.mediaDevices?.getUserMedia) {
-                    throw new Error(
-                        "Camera and microphone are not supported"
-                    )
+                    throw new Error("Camera and microphone are not supported")
                 }
+
+                let stream
 
                 try {
                     stream = await navigator.mediaDevices.getUserMedia({
-                        audio: true,
-                        video: {
-                            width: { ideal: 1280 },
-                            height: { ideal: 720 },
-                            frameRate: { ideal: 30 }
-                        }
+                        audio: AUDIO_CONSTRAINTS,
+                        video: VIDEO_CONSTRAINTS
                     })
-                    setMediaError("")
                 } catch (error) {
-                    console.warn("Camera access error:", error)
-
-                    setMediaError(
-                        "Camera unavailable. Trying microphone only."
-                    )
+                    console.warn("Camera unavailable:", error)
 
                     stream = await navigator.mediaDevices.getUserMedia({
-                        audio: true,
+                        audio: AUDIO_CONSTRAINTS,
                         video: false
                     })
                 }
@@ -505,12 +448,10 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
 
                 setAudioEnabled(hasAudio)
                 setVideoEnabled(hasVideo)
+                setMediaError("")
 
                 const token = await getToken()
-
-                if (!token) {
-                    throw new Error("Authentication token unavailable")
-                }
+                if (!token) throw new Error("Authentication token unavailable")
 
                 if (cancelled) {
                     stream.getTracks().forEach(track => track.stop())
@@ -532,9 +473,7 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
                     socket.send(JSON.stringify({
                         type: "join",
                         meetingId: roomId,
-                        name: user.fullName ||
-                            user.firstName ||
-                            "Participant"
+                        name: user.fullName || user.firstName || "Participant"
                     }))
                 }
 
@@ -545,19 +484,13 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
                         const message = JSON.parse(event.data)
 
                         if (message.type === "error") {
-                            console.error(
-                                "WebSocket server error:",
-                                message.message
-                            )
+                            console.error("WebSocket error:", message.message)
                             return
                         }
 
                         handleSignal(message)
                     } catch (error) {
-                        console.error(
-                            "Signaling message error:",
-                            error
-                        )
+                        console.error("Signaling message error:", error)
                     }
                 }
 
@@ -578,9 +511,7 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
                 console.error("Meeting startup error:", error)
 
                 if (!cancelled) {
-                    setMediaError(
-                        error.message || "Unable to start meeting"
-                    )
+                    setMediaError(error.message || "Unable to start meeting")
                 }
             }
         }
@@ -622,20 +553,14 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
             remoteStreamsRef.current.clear()
             pendingCandidatesRef.current.clear()
 
-            localStreamRef.current?.getTracks().forEach(track => {
-                track.stop()
-            })
-
-            screenStreamRef.current?.getTracks().forEach(track => {
-                track.stop()
-            })
+            localStreamRef.current?.getTracks().forEach(track => track.stop())
+            screenStreamRef.current?.getTracks().forEach(track => track.stop())
 
             localStreamRef.current = null
             screenStreamRef.current = null
 
             screenSharingRef.current = false
-            audioEnabledRef.current = true
-            videoEnabledRef.current = true
+            screenStartRef.current = false
 
             setLocalStream(null)
             setScreenStream(null)
@@ -653,8 +578,7 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
     ])
 
     const toggleAudio = useCallback(() => {
-        const tracks =
-            localStreamRef.current?.getAudioTracks() || []
+        const tracks = localStreamRef.current?.getAudioTracks() || []
 
         if (!tracks.length) {
             setMediaError("Microphone is not available")
@@ -679,8 +603,7 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
     }, [sendSignal])
 
     const toggleVideo = useCallback(() => {
-        const tracks =
-            localStreamRef.current?.getVideoTracks() || []
+        const tracks = localStreamRef.current?.getVideoTracks() || []
 
         if (!tracks.length) {
             setMediaError("Camera is not available")
@@ -705,9 +628,9 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
     }, [sendSignal])
 
     const stopScreenShare = useCallback(async () => {
-        const screenStreamCurrent = screenStreamRef.current
+        const displayStream = screenStreamRef.current
 
-        if (!screenSharingRef.current && !screenStreamCurrent) return
+        if (!screenSharingRef.current && !displayStream) return
 
         const cameraTrack =
             localStreamRef.current?.getVideoTracks()[0] || null
@@ -732,15 +655,14 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
             cameraTrack.enabled = videoEnabledRef.current
         }
 
-        if (screenStreamCurrent) {
-            screenStreamCurrent.getTracks().forEach(track => {
-                track.onended = null
-                track.stop()
-            })
-        }
+        displayStream?.getTracks().forEach(track => {
+            track.onended = null
+            track.stop()
+        })
 
         screenStreamRef.current = null
         screenSharingRef.current = false
+
         setScreenStream(null)
         setIsScreenSharing(false)
 
@@ -753,22 +675,28 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
     }, [sendSignal, getVideoSender])
 
     const startScreenShare = useCallback(async () => {
+        if (screenStartRef.current || screenSharingRef.current) return
+
+        if (!navigator.mediaDevices?.getDisplayMedia) {
+            setMediaError("Screen sharing is not supported by this browser")
+            return
+        }
+
+        screenStartRef.current = true
+
         let displayStream = null
 
         try {
-            if (!navigator.mediaDevices?.getDisplayMedia) {
-                throw new Error("Screen sharing is not supported")
-            }
+            setMediaError("")
 
-            if (screenSharingRef.current) return
-
-            displayStream =
-                await navigator.mediaDevices.getDisplayMedia({
-                    video: {
-                        frameRate: { ideal: 15, max: 30 }
-                    },
-                    audio: false
-                })
+            displayStream = await navigator.mediaDevices.getDisplayMedia({
+                video: {
+                    frameRate: { ideal: 20, max: 30 },
+                    width: { ideal: 1920 },
+                    height: { ideal: 1080 }
+                },
+                audio: false
+            })
 
             const screenTrack = displayStream.getVideoTracks()[0]
 
@@ -779,7 +707,6 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
             screenStreamRef.current = displayStream
             setScreenStream(displayStream)
 
-            let needsRenegotiation = false
             const replacements = []
 
             for (const [peerId, peer] of peersRef.current.entries()) {
@@ -789,35 +716,24 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
                     sender = peer.addTransceiver("video", {
                         direction: "sendrecv"
                     }).sender
-                    needsRenegotiation = true
                 }
 
                 replacements.push(
                     sender.replaceTrack(screenTrack).catch(error => {
-                        console.error("Screen replaceTrack error for", peerId, error)
+                        console.error(
+                            "Screen replacement failed:",
+                            peerId,
+                            error
+                        )
+                        throw error
                     })
                 )
             }
 
             await Promise.all(replacements)
 
-            if (needsRenegotiation) {
-                for (const [peerId, peer] of peersRef.current.entries()) {
-                    if (peer.signalingState === "stable") {
-                        const offer = await peer.createOffer()
-                        await peer.setLocalDescription(offer)
-                        sendSignal({
-                            type: "offer",
-                            targetId: peerId,
-                            offer: peer.localDescription
-                        })
-                    }
-                }
-            }
-
             screenSharingRef.current = true
             setIsScreenSharing(true)
-            setMediaError("")
 
             sendSignal({
                 type: "participant-media",
@@ -829,34 +745,12 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
             screenTrack.onended = () => {
                 stopScreenShare()
             }
+
+            console.log("Screen sharing started successfully")
         } catch (error) {
             console.error("Screen sharing error:", error)
 
             if (displayStream) {
-                const cameraTrack =
-                    localStreamRef.current?.getVideoTracks()[0] || null
-
-                const restoreTasks = []
-
-                peersRef.current.forEach(peer => {
-                    const sender = getVideoSender(peer)
-
-                    if (sender) {
-                        restoreTasks.push(
-                            sender.replaceTrack(cameraTrack).catch(
-                                restoreError => {
-                                    console.error(
-                                        "Camera restore error:",
-                                        restoreError
-                                    )
-                                }
-                            )
-                        )
-                    }
-                })
-
-                await Promise.all(restoreTasks)
-
                 displayStream.getTracks().forEach(track => {
                     track.stop()
                 })
@@ -864,12 +758,21 @@ const useWebRTC = (roomId, user, getToken, onMeetingEnded, enabled = true) => {
 
             screenStreamRef.current = null
             screenSharingRef.current = false
+
             setScreenStream(null)
             setIsScreenSharing(false)
 
-            setMediaError(
-                error.message || "Unable to share screen"
-            )
+            if (error.name === "NotAllowedError") {
+                setMediaError(
+                    "Screen sharing cancelled. Select a screen and click Share."
+                )
+            } else {
+                setMediaError(
+                    error.message || "Unable to start screen sharing"
+                )
+            }
+        } finally {
+            screenStartRef.current = false
         }
     }, [sendSignal, stopScreenShare, getVideoSender])
 

@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  Hand,
   Info,
   MessageSquare,
   Mic,
@@ -35,6 +36,7 @@ import useMeetingCollaboration from '../hooks/useMeetingCollaboration'
 import useWebRTC from '../hooks/useWebRTC'
 
 import DeveloperCollaboration from '../components/meetings/DeveloperCollaboration'
+import LivePresentation from '../components/meetings/LivePresentation'
 import LiveTranscription from '../components/meetings/LiveTranscription'
 import MeetingAssistant from '../components/meetings/MeetingAssistant'
 import MeetingInteractions from '../components/meetings/MeetingInteractions'
@@ -47,6 +49,13 @@ import VideoGrid from '../components/meetings/VideoGrid'
 import Whiteboard from '../components/meetings/Whiteboard'
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080/api'
+
+const LOCAL_ONLY_TOOLS = new Set([
+  'assistant',
+  'summary',
+  'transcription',
+  'interactions'
+])
 
 const formatDuration = seconds => {
   const hrs = Math.floor(seconds / 3600)
@@ -141,12 +150,25 @@ const MeetingRoom = () => {
     sharedNotes,
     sharedCode,
     sharedLanguage,
+    sharedPresentation,
     selectTool,
     drawOnWhiteboard,
     clearWhiteboard,
     updateSharedNotes,
     updateSharedCode,
-    updateSharedLanguage
+    updateSharedLanguage,
+    startPresentation,
+    updatePresentationScroll,
+    addPresentationStroke,
+    undoPresentationStroke,
+    clearPresentationStrokes,
+    closeSharedPresentation,
+    raisedHands = [],
+    recentReactions = [],
+    sharedPoll = null,
+    sendReaction,
+    updateHand,
+    updatePoll
   } = useMeetingCollaboration(
     meetingId,
     getToken,
@@ -155,6 +177,29 @@ const MeetingRoom = () => {
 
   const isHost =
     meeting?.hostId === user?.id || meeting?.host?.id === user?.id
+
+  // Automatically remove old reactions from the local display.
+  const [visibleReactions, setVisibleReactions] = useState([])
+
+  useEffect(() => {
+    if (!recentReactions.length) {
+      setVisibleReactions([])
+      return
+    }
+
+    const latest = recentReactions.slice(-5)
+    setVisibleReactions(latest)
+
+    const timer = setTimeout(() => {
+      setVisibleReactions(previous =>
+        previous.filter(reaction =>
+          latest.some(item => item.id === reaction.id) === false
+        )
+      )
+    }, 5000)
+
+    return () => clearTimeout(timer)
+  }, [recentReactions])
 
   useEffect(() => {
     if (!joined || meetingEnded) return
@@ -172,20 +217,27 @@ const MeetingRoom = () => {
     }
   }, [messages, isChatOpen])
 
+  // Synchronize shared tools, but never let remote tools replace a local panel.
   useEffect(() => {
-  if (!activeTool) {
-    setActivePanel(null)
-    dismissedToolRef.current = null
-    return
-  }
+    if (activePanel && LOCAL_ONLY_TOOLS.has(activePanel)) {
+      return
+    }
 
-  if (dismissedToolRef.current === 'all' ||
-      dismissedToolRef.current === activeTool) {
-    return
-  }
+    if (!activeTool) {
+      setActivePanel(null)
+      dismissedToolRef.current = null
+      return
+    }
 
-  setActivePanel(activeTool)
-}, [activeTool])
+    if (
+      dismissedToolRef.current === 'all' ||
+      dismissedToolRef.current === activeTool
+    ) {
+      return
+    }
+
+    setActivePanel(activeTool)
+  }, [activeTool, activePanel])
 
   useEffect(() => {
     return () => {
@@ -375,26 +427,52 @@ const MeetingRoom = () => {
     })
   }, [isChatOpen, toggleChat])
 
-  const handleToolSelect = useCallback(
-    tool => {
+  // Local tools are opened only in this browser.
+  // Shared tools are synchronized with the other participants.
+  
+
+const handleToolSelect = useCallback(
+  tool => {
+    if (!tool) return
+
+    const isLocalOnly = LOCAL_ONLY_TOOLS.has(tool)
+
+    if (activePanel === tool) {
+      dismissedToolRef.current = tool
+      setActivePanel(null)
+
+      if (!isLocalOnly && isHost) {
+        selectTool?.(null)
+      }
+    } else {
       dismissedToolRef.current = null
       setActivePanel(tool)
 
-      try {
+      if (!isLocalOnly && isHost) {
         selectTool?.(tool)
-      } catch (error) {
-        console.error('Failed to select tool:', error)
       }
+    }
 
-      setToolsOpen(false)
-      setLeaveMenuOpen(false)
-    },
-    [selectTool]
-  )
+    setToolsOpen(false)
+    setLeaveMenuOpen(false)
+  },
+  [activePanel, selectTool, isHost]
+)
 
-  // Host closes the active tool for everyone.
+
+
+  // Close a personal panel only on this user's screen.
+  const dismissLocalTool = useCallback(() => {
+    dismissedToolRef.current = activePanel
+    setActivePanel(null)
+  }, [activePanel])
+
+  // Host closes shared collaboration tools for everyone.
   const closeToolForAll = useCallback(() => {
-    if (!isHost) return
+    if (!isHost) {
+      dismissLocalTool()
+      return
+    }
 
     dismissedToolRef.current = 'all'
     setActivePanel(null)
@@ -404,13 +482,22 @@ const MeetingRoom = () => {
     } catch (error) {
       console.error('Failed to broadcast tool close:', error)
     }
-  }, [isHost, selectTool])
+  }, [isHost, selectTool, dismissLocalTool])
 
-  // Participant hides the active tool only on their own screen.
-  const dismissLocalTool = useCallback(() => {
-    dismissedToolRef.current = activePanel || 'notes'
-    setActivePanel(null)
-  }, [activePanel])
+  const handlePresentationClose = useCallback(() => {
+    if (!isHost) {
+      dismissLocalTool()
+      return
+    }
+
+    closeSharedPresentation?.()
+    closeToolForAll()
+  }, [
+    isHost,
+    dismissLocalTool,
+    closeSharedPresentation,
+    closeToolForAll
+  ])
 
   const handleClearWhiteboard = useCallback(() => {
     if (!isHost) return
@@ -551,7 +638,57 @@ const MeetingRoom = () => {
         </div>
       </header>
 
-      <main className="flex min-h-0 flex-1 flex-row items-stretch gap-3 overflow-hidden px-3 pb-24 pt-1 sm:px-5">
+      <main className="relative flex min-h-0 flex-1 flex-row items-stretch gap-3 overflow-hidden px-3 pb-24 pt-1 sm:px-5">
+        {/* GLOBAL INTERACTION DISPLAY */}
+        <div className="pointer-events-none absolute right-5 top-4 z-[80] flex max-w-[260px] flex-col items-end gap-2">
+          {visibleReactions.map(reaction => (
+            <div
+              key={reaction.id}
+              className="flex items-center gap-3 rounded-2xl border border-white/10 bg-[#202124]/95 px-4 py-3 text-white shadow-xl backdrop-blur-md"
+            >
+              <span className="text-3xl">{reaction.emoji}</span>
+              <span className="max-w-[150px] truncate text-sm font-medium">
+                {reaction.name || 'Participant'}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        {/* RAISED HANDS DISPLAY */}
+        {raisedHands.length > 0 && (
+          <div className="pointer-events-none absolute bottom-5 right-5 z-[80] max-h-40 w-60 overflow-y-auto rounded-2xl border border-amber-400/30 bg-[#202124]/95 p-3 shadow-xl backdrop-blur-md">
+            <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-amber-300">
+              <Hand size={17} />
+              Raised hands ({raisedHands.length})
+            </div>
+
+            {raisedHands.map(hand => (
+              <div
+                key={hand.userId}
+                className="flex items-center gap-2 border-t border-white/10 py-2 text-sm text-[#e8eaed]"
+              >
+                <Hand size={14} className="shrink-0 text-amber-300" />
+                <span className="truncate">
+                  {hand.name || 'Participant'}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* ACTIVE POLL DISPLAY */}
+        {sharedPoll && (
+          <div className="pointer-events-none absolute bottom-5 left-5 z-[80] max-w-[min(90%,320px)] rounded-2xl border border-[#8ab4f8]/30 bg-[#202124]/95 p-3 shadow-xl backdrop-blur-md">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#8ab4f8]">
+              <Info size={16} />
+              Active meeting poll
+            </div>
+            <p className="mt-2 break-words text-sm text-[#e8eaed]">
+              {sharedPoll.question || sharedPoll.title || 'A poll is active in this meeting'}
+            </p>
+          </div>
+        )}
+
         <section className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 overflow-hidden">
           {mediaError && (
             <div className="flex shrink-0 items-center gap-2.5 rounded-xl border border-amber-400/25 bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
@@ -586,7 +723,18 @@ const MeetingRoom = () => {
           )}
 
           <div className="relative min-h-0 flex-1 overflow-hidden">
-            {activePanel === 'whiteboard' ? (
+            {activePanel === 'presentation' ? (
+              <LivePresentation
+                isHost={isHost}
+                sharedPresentation={sharedPresentation}
+                startPresentation={startPresentation}
+                updatePresentationScroll={updatePresentationScroll}
+                addPresentationStroke={addPresentationStroke}
+                undoPresentationStroke={undoPresentationStroke}
+                clearPresentationStrokes={clearPresentationStrokes}
+                onClose={handlePresentationClose}
+              />
+            ) : activePanel === 'whiteboard' ? (
               <Whiteboard
                 meetingId={meetingId}
                 whiteboardEvents={whiteboardEvents}
@@ -609,6 +757,7 @@ const MeetingRoom = () => {
               <MeetingAssistant
                 meetingId={meetingId}
                 onClose={dismissLocalTool}
+                messages={messages}
               />
             ) : activePanel === 'summary' ? (
               <MeetingSummary
@@ -625,9 +774,22 @@ const MeetingRoom = () => {
                 onUpdateLanguage={updateSharedLanguage}
               />
             ) : activePanel === 'transcription' ? (
-              <LiveTranscription onClose={dismissLocalTool} />
+              <LiveTranscription
+                onClose={dismissLocalTool}
+              />
             ) : activePanel === 'interactions' ? (
-              <MeetingInteractions onClose={dismissLocalTool} />
+              <MeetingInteractions
+                onClose={dismissLocalTool}
+                onSendReaction={sendReaction}
+                onUpdateHand={updateHand}
+                sharedHandRaised={raisedHands.some(
+                  hand => hand.userId === user?.id
+                )}
+                raisedHands={raisedHands}
+                recentReactions={recentReactions}
+                sharedPoll={sharedPoll}
+                onUpdatePoll={updatePoll}
+              />
             ) : activePanel === 'recording' ? (
               <MeetingRecording
                 stream={localStream}
