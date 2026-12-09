@@ -2,7 +2,6 @@
 import {
   Bot,
   Captions,
-  ChevronRight,
   CircleDot,
   Code2,
   FileText,
@@ -10,108 +9,139 @@ import {
   PenTool,
   Presentation,
   Settings,
-  StickyNote,
-  X
+  StickyNote
 } from 'lucide-react'
 
-const LOCAL_ONLY_TOOLS = new Set([
-  'assistant',
-  'summary',
-  'transcription',
-  'interactions',
-  'recording',
-  'settings'
-])
+const TOOLS = [
+  {
+    id: 'whiteboard',
+    label: 'Whiteboard',
+    icon: PenTool,
+    localOnly: false,
+    hostOnly: true
+  },
+  {
+    id: 'presentation',
+    label: 'Presentation',
+    icon: Presentation,
+    localOnly: false,
+    hostOnly: true
+  },
+  {
+    id: 'assistant',
+    label: 'Assistant',
+    icon: Bot,
+    localOnly: true,
+    hostOnly: false
+  },
+  {
+    id: 'summary',
+    label: 'Summary',
+    icon: FileText,
+    localOnly: true,
+    hostOnly: false
+  },
+  {
+    id: 'transcription',
+    label: 'Transcription',
+    icon: Captions,
+    localOnly: true,
+    hostOnly: false
+  },
+  {
+    id: 'developer',
+    label: 'Developer',
+    icon: Code2,
+    localOnly: false,
+    hostOnly: true
+  },
+  {
+    id: 'interactions',
+    label: 'Interactions',
+    icon: MessageSquare,
+    localOnly: true,
+    hostOnly: false
+  },
+  {
+    id: 'notes',
+    label: 'Notes',
+    icon: StickyNote,
+    localOnly: false,
+    hostOnly: true
+  },
+  {
+    id: 'recording',
+    label: 'Recording',
+    icon: CircleDot,
+    localOnly: true,
+    hostOnly: false
+  },
+  {
+    id: 'settings',
+    label: 'Settings',
+    icon: Settings,
+    localOnly: true,
+    hostOnly: false
+  }
+]
 
 const MeetingToolsPanel = ({
-  onClose,
   onSelectTool,
   activeTool,
-  isHost = false
+  isHost = false,
+  canUseSharedTools = false
 }) => {
-  const tools = [
-    { id: 'whiteboard', label: 'Whiteboard', description: 'Draw and collaborate together', icon: PenTool },
-    { id: 'presentation', label: 'Live Presentation', description: 'Open PDF and PowerPoint slides', icon: Presentation },
-    { id: 'assistant', label: 'Meeting Assistant', description: 'Ask questions and get AI help', icon: Bot },
-    { id: 'summary', label: 'Meeting Summary', description: 'Generate meeting summaries', icon: FileText },
-    { id: 'transcription', label: 'Live Transcription', description: 'Convert speech to text and translate', icon: Captions },
-    { id: 'developer', label: 'Developer Collaboration', description: 'Share and edit code together', icon: Code2 },
-    { id: 'interactions', label: 'Interactions', description: 'Share reactions and participate', icon: MessageSquare },
-    { id: 'notes', label: 'Meeting Notes', description: 'Write and save meeting notes', icon: StickyNote },
-    { id: 'recording', label: 'Recording', description: 'Record your meeting', icon: CircleDot },
-    { id: 'settings', label: 'Meeting Settings', description: 'Manage meeting preferences', icon: Settings }
-  ]
+  const handleSelect = tool => {
+    if (tool.hostOnly && !isHost && !canUseSharedTools) {
+      return
+    }
 
-  const handleSelect = (toolId) => {
-    onSelectTool?.(activeTool === toolId ? null : toolId, {
-      localOnly: LOCAL_ONLY_TOOLS.has(toolId)
+    const nextTool = activeTool === tool.id ? null : tool.id
+
+    onSelectTool?.(nextTool, {
+      localOnly: tool.localOnly,
+      broadcast: !tool.localOnly,
+      hostOnly: tool.hostOnly
     })
-    onClose?.()
   }
 
   return (
-    <div className="relative flex w-full max-h-[75vh] flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl dark:border-gray-700 dark:bg-gray-900">
-      <div className="flex shrink-0 items-center justify-between border-b border-gray-200 px-4 py-3 dark:border-gray-700">
-        <div>
-          <h3 className="text-base font-semibold text-gray-900 dark:text-white">
-            Collaboration Tools
-          </h3>
-          <p className="text-xs text-gray-500 dark:text-gray-400">
-            Choose a meeting tool
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-lg p-2 text-gray-500 transition hover:bg-gray-100 hover:text-gray-900 dark:hover:bg-gray-800 dark:hover:text-white"
-          aria-label="Close tools"
-        >
-          <X size={18} />
-        </button>
-      </div>
+    <div className="grid w-full grid-cols-5 gap-1.5 rounded-2xl border border-white/10 bg-[#1e1f22]/95 p-2 shadow-2xl backdrop-blur-xl sm:grid-cols-10 sm:gap-2 sm:p-3">
+      {TOOLS.map(tool => {
+        const Icon = tool.icon
+        const isActive = activeTool === tool.id
+        const isDisabled =
+          tool.hostOnly && !isHost && !canUseSharedTools
 
-      <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
-        {tools.map((tool) => {
-          const Icon = tool.icon
-          const isActive = activeTool === tool.id
+        return (
+          <button
+            key={tool.id}
+            type="button"
+            onClick={() => handleSelect(tool)}
+            disabled={isDisabled}
+            title={
+              isDisabled
+                ? 'Ask the host to allow shared meeting tools'
+                : tool.label
+            }
+            aria-label={tool.label}
+            aria-pressed={isActive}
+            className={`flex min-w-0 flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 transition-colors sm:py-2.5 ${
+              isDisabled
+                ? 'cursor-not-allowed text-gray-600 opacity-50'
+                : isActive
+                  ? 'bg-[#8ab4f8] text-[#131314]'
+                  : 'text-[#bdc1c6] hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <Icon size={19} className="shrink-0" />
 
-          return (
-            <button
-              type="button"
-              key={tool.id}
-              onClick={() => handleSelect(tool.id)}
-              className={`flex w-full items-center gap-3 rounded-xl p-3 text-left transition ${
-                isActive
-                  ? 'bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
-                  : 'text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-800'
-              }`}
-            >
-              <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-                isActive
-                  ? 'bg-blue-100 dark:bg-blue-900'
-                  : 'bg-gray-100 dark:bg-gray-800'
-              }`}>
-                <Icon size={20} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold">{tool.label}</p>
-                <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                  {tool.description}
-                </p>
-              </div>
-              <ChevronRight size={17} className="shrink-0 text-gray-400" />
-            </button>
-          )
-        })}
-      </div>
-
-      <div className="shrink-0 border-t border-gray-200 px-4 py-3 dark:border-gray-700">
-        <p className="text-xs text-gray-500 dark:text-gray-400">
-          {isHost
-            ? 'As host, you can manage shared meeting tools.'
-            : 'Some meeting tools may be controlled by the host.'}
-        </p>
-      </div>
+            <span className="w-full truncate text-center text-[9px] font-medium sm:text-[11px]">
+              {tool.label}
+            </span>
+          </button>
+        )
+      })}
     </div>
   )
 }

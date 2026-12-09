@@ -1,17 +1,17 @@
 
 import {
-    Eraser,
-    FileText,
-    Highlighter,
-    Loader2,
-    Pen,
-    Presentation,
-    Trash2,
-    Undo2,
-    Upload,
-    X
+  Eraser,
+  FileText,
+  Highlighter,
+  Loader2,
+  Pen,
+  Presentation,
+  Trash2,
+  Undo2,
+  Upload,
+  X
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ReactPptxViewer } from '@extend-ai/react-pptx'
 import { Document, Page, pdfjs } from 'react-pdf'
@@ -42,17 +42,20 @@ const DrawingCanvas = ({
     const parent = canvas.parentElement
     if (!parent) return
 
-    const resizeCanvas = () => {
+    const redrawCanvas = () => {
       const rect = parent.getBoundingClientRect()
       const dpr = window.devicePixelRatio || 1
 
-      canvas.width = Math.max(1, rect.width * dpr)
-      canvas.height = Math.max(1, rect.height * dpr)
+      canvas.width = Math.max(1, Math.round(rect.width * dpr))
+      canvas.height = Math.max(1, Math.round(rect.height * dpr))
       canvas.style.width = `${rect.width}px`
       canvas.style.height = `${rect.height}px`
 
       const ctx = canvas.getContext('2d')
+      if (!ctx) return
+
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.clearRect(0, 0, rect.width, rect.height)
 
       strokes.forEach(stroke => {
         if (!stroke.points?.length) return
@@ -76,12 +79,19 @@ const DrawingCanvas = ({
           stroke.points[0].y * rect.height
         )
 
-        stroke.points.forEach(point => {
+        for (let i = 1; i < stroke.points.length; i++) {
           ctx.lineTo(
-            point.x * rect.width,
-            point.y * rect.height
+            stroke.points[i].x * rect.width,
+            stroke.points[i].y * rect.height
           )
-        })
+        }
+
+        if (stroke.points.length === 1) {
+          ctx.lineTo(
+            stroke.points[0].x * rect.width + 0.1,
+            stroke.points[0].y * rect.height + 0.1
+          )
+        }
 
         ctx.stroke()
         ctx.globalAlpha = 1
@@ -89,27 +99,31 @@ const DrawingCanvas = ({
       })
     }
 
-    resizeCanvas()
+    redrawCanvas()
 
-    const observer = new ResizeObserver(resizeCanvas)
+    const observer = new ResizeObserver(redrawCanvas)
     observer.observe(parent)
 
     return () => observer.disconnect()
   }, [strokes])
 
-  const getPoint = event => {
-    const rect = canvasRef.current.getBoundingClientRect()
+  const getPoint = useCallback(event => {
+    const canvas = canvasRef.current
+    if (!canvas) return { x: 0, y: 0 }
+
+    const rect = canvas.getBoundingClientRect()
 
     return {
       x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
       y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height))
     }
-  }
+  }, [])
 
   const handlePointerDown = event => {
-    if (tool === 'select') return
+    if (tool === 'select' || !canvasRef.current) return
 
     event.preventDefault()
+
     canvasRef.current.setPointerCapture(event.pointerId)
 
     currentStrokeRef.current = {
@@ -121,48 +135,61 @@ const DrawingCanvas = ({
   }
 
   const handlePointerMove = event => {
-    if (!currentStrokeRef.current) return
+    const stroke = currentStrokeRef.current
+    const canvas = canvasRef.current
+
+    if (!stroke || !canvas) return
 
     event.preventDefault()
-    currentStrokeRef.current.points.push(getPoint(event))
 
-    const canvas = canvasRef.current
+    const point = getPoint(event)
+    stroke.points.push(point)
+
     const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
     const rect = canvas.getBoundingClientRect()
     const dpr = window.devicePixelRatio || 1
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
-    const points = currentStrokeRef.current.points
+    const points = stroke.points
     const previous = points[points.length - 2]
-    const current = points[points.length - 1]
 
     ctx.beginPath()
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
-    ctx.lineWidth = brushSize
+    ctx.lineWidth = stroke.brushSize
 
-    if (tool === 'eraser') {
+    if (stroke.tool === 'eraser') {
       ctx.globalCompositeOperation = 'destination-out'
     } else {
       ctx.globalCompositeOperation = 'source-over'
-      ctx.strokeStyle = color
-      ctx.globalAlpha = tool === 'highlighter' ? 0.3 : 1
+      ctx.strokeStyle = stroke.color
+      ctx.globalAlpha = stroke.tool === 'highlighter' ? 0.3 : 1
     }
 
     ctx.moveTo(previous.x * rect.width, previous.y * rect.height)
-    ctx.lineTo(current.x * rect.width, current.y * rect.height)
+    ctx.lineTo(point.x * rect.width, point.y * rect.height)
     ctx.stroke()
 
     ctx.globalAlpha = 1
     ctx.globalCompositeOperation = 'source-over'
   }
 
-  const handlePointerUp = () => {
+  const handlePointerUp = event => {
     if (!currentStrokeRef.current) return
 
-    onAddStroke(currentStrokeRef.current)
+    const stroke = currentStrokeRef.current
     currentStrokeRef.current = null
+
+    if (
+      canvasRef.current?.hasPointerCapture(event.pointerId)
+    ) {
+      canvasRef.current.releasePointerCapture(event.pointerId)
+    }
+
+    onAddStroke?.(stroke)
   }
 
   return (
@@ -198,6 +225,7 @@ const LivePresentation = ({
   const scrollContainerRef = useRef(null)
   const applyingRemoteScrollRef = useRef(false)
   const lastSentScrollRef = useRef(0)
+  const scrollFrameRef = useRef(null)
 
   const [numPages, setNumPages] = useState(0)
   const [pageWidth, setPageWidth] = useState(900)
@@ -214,10 +242,13 @@ const LivePresentation = ({
 
   useEffect(() => {
     const updateWidth = () => {
-      setPageWidth(Math.min(1000, Math.max(280, window.innerWidth - 100)))
+      setPageWidth(
+        Math.min(1000, Math.max(280, window.innerWidth - 100))
+      )
     }
 
     updateWidth()
+
     window.addEventListener('resize', updateWidth)
 
     return () => window.removeEventListener('resize', updateWidth)
@@ -225,33 +256,58 @@ const LivePresentation = ({
 
   useEffect(() => {
     const container = scrollContainerRef.current
+
     if (!container || !file) return
 
     applyingRemoteScrollRef.current = true
 
-    const maxScroll = container.scrollHeight - container.clientHeight
-    container.scrollTop = Math.max(
-      0,
-      Math.min(1, sharedPresentation?.scrollRatio || 0)
-    ) * Math.max(0, maxScroll)
+    const applyScroll = () => {
+      const maxScroll = container.scrollHeight - container.clientHeight
+      const ratio = Math.max(
+        0,
+        Math.min(1, sharedPresentation?.scrollRatio || 0)
+      )
 
-    requestAnimationFrame(() => {
-      applyingRemoteScrollRef.current = false
-    })
-  }, [sharedPresentation?.scrollRatio, file])
+      container.scrollTop = ratio * Math.max(0, maxScroll)
+
+      requestAnimationFrame(() => {
+        applyingRemoteScrollRef.current = false
+      })
+    }
+
+    requestAnimationFrame(applyScroll)
+  }, [sharedPresentation?.scrollRatio, file, numPages])
+
+  useEffect(() => {
+    return () => {
+      if (scrollFrameRef.current) {
+        cancelAnimationFrame(scrollFrameRef.current)
+      }
+    }
+  }, [])
 
   const handleScroll = () => {
     const container = scrollContainerRef.current
 
     if (!container || applyingRemoteScrollRef.current || !file) return
 
-    const maxScroll = container.scrollHeight - container.clientHeight
-    const ratio = maxScroll > 0 ? container.scrollTop / maxScroll : 0
+    if (scrollFrameRef.current) {
+      cancelAnimationFrame(scrollFrameRef.current)
+    }
 
-    if (Math.abs(ratio - lastSentScrollRef.current) < 0.008) return
+    scrollFrameRef.current = requestAnimationFrame(() => {
+      const maxScroll = container.scrollHeight - container.clientHeight
+      const ratio = maxScroll > 0
+        ? container.scrollTop / maxScroll
+        : 0
 
-    lastSentScrollRef.current = ratio
-    updatePresentationScroll?.(ratio)
+      if (Math.abs(ratio - lastSentScrollRef.current) < 0.008) {
+        return
+      }
+
+      lastSentScrollRef.current = ratio
+      updatePresentationScroll?.(ratio)
+    })
   }
 
   const handleFileChange = async event => {
@@ -262,9 +318,27 @@ const LivePresentation = ({
 
     setError('')
 
+    const extension = selectedFile.name.split('.').pop().toLowerCase()
+
+    if (!['pdf', 'ppt', 'pptx'].includes(extension)) {
+      setError('Only PDF, PPT and PPTX files are supported.')
+      return
+    }
+
+    if (selectedFile.size > 15 * 1024 * 1024) {
+      setError('Presentation file must be 15 MB or smaller.')
+      return
+    }
+
     try {
       setLoading(true)
-      await startPresentation(selectedFile)
+
+      const success = await startPresentation(selectedFile)
+
+      if (success === false) {
+        throw new Error('Unable to share presentation.')
+      }
+
       setNumPages(0)
       lastSentScrollRef.current = 0
 
@@ -281,9 +355,11 @@ const LivePresentation = ({
   const handleDocumentLoad = ({ numPages: totalPages }) => {
     setNumPages(totalPages)
     setLoading(false)
+    setError('')
   }
 
-  const handleDocumentError = () => {
+  const handleDocumentError = error => {
+    console.error('PDF loading error:', error)
     setLoading(false)
     setError('Unable to open this file. Please select another file.')
   }
@@ -322,7 +398,8 @@ const LivePresentation = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium hover:bg-blue-700"
+              disabled={loading}
+              className="flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Upload size={16} />
               <span className="hidden sm:inline">Open File</span>
@@ -500,6 +577,7 @@ const LivePresentation = ({
             >
               {Array.from(new Array(numPages), (_, index) => {
                 const pageNumber = index + 1
+
                 const pageStrokes = strokes.filter(
                   stroke => stroke.pageNumber === pageNumber
                 )

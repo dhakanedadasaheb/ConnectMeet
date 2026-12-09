@@ -18,7 +18,6 @@ import {
   Users,
   Video,
   VideoOff,
-  Wrench,
   X
 } from 'lucide-react'
 import {
@@ -54,7 +53,9 @@ const LOCAL_ONLY_TOOLS = new Set([
   'assistant',
   'summary',
   'transcription',
-  'interactions'
+  'interactions',
+  'recording',
+  'settings'
 ])
 
 const formatDuration = seconds => {
@@ -80,17 +81,21 @@ const MeetingRoom = () => {
   const [loading, setLoading] = useState(true)
   const [meetingEnded, setMeetingEnded] = useState(false)
   const [participantsOpen, setParticipantsOpen] = useState(false)
-  const [toolsOpen, setToolsOpen] = useState(false)
   const [inviteCardDismissed, setInviteCardDismissed] = useState(false)
   const [activePanel, setActivePanel] = useState(null)
   const [copied, setCopied] = useState(false)
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [leaveMenuOpen, setLeaveMenuOpen] = useState(false)
+  const [visibleReactions, setVisibleReactions] = useState([])
 
   const copiedTimerRef = useRef(null)
   const leavingRef = useRef(false)
   const chatBottomRef = useRef(null)
   const dismissedToolRef = useRef(null)
+  const activePanelRef = useRef(activePanel)
+  const reactionTimersRef = useRef(new Map())
+
+  activePanelRef.current = activePanel
 
   const userData = useMemo(
     () => ({
@@ -123,6 +128,10 @@ const MeetingRoom = () => {
     toggleChat
   } = useChat(meetingId, userData, getToken)
 
+  const isHost =
+    meeting?.hostId === user?.id ||
+    meeting?.host?.id === user?.id
+
   const {
     localStream,
     screenStream,
@@ -130,6 +139,9 @@ const MeetingRoom = () => {
     audioEnabled,
     videoEnabled,
     isScreenSharing,
+    canScreenShare,
+    screenSharePermissions = {},
+    grantScreenShare,
     mediaError,
     toggleAudio,
     toggleVideo,
@@ -140,8 +152,11 @@ const MeetingRoom = () => {
     userData,
     getToken,
     handleMeetingEnded,
-    joined && !meetingEnded
+    joined && !meetingEnded,
+    isHost
   )
+
+  const canUseSharedTools = Boolean(isHost || canScreenShare)
 
   const {
     connected: collaborationConnected,
@@ -172,40 +187,66 @@ const MeetingRoom = () => {
   } = useMeetingCollaboration(
     meetingId,
     getToken,
-    joined && !meetingEnded
+    joined && !meetingEnded,
+    canUseSharedTools
   )
 
-  const isHost =
-    meeting?.hostId === user?.id || meeting?.host?.id === user?.id
-
-  // Automatically remove old reactions from the local display.
-  const [visibleReactions, setVisibleReactions] = useState([])
-
+  // Show the latest five reactions and remove each one after five seconds.
   useEffect(() => {
-    if (!recentReactions.length) {
-      setVisibleReactions([])
-      return
-    }
+    if (!recentReactions.length) return
 
     const latest = recentReactions.slice(-5)
-    setVisibleReactions(latest)
 
-    const timer = setTimeout(() => {
-      setVisibleReactions(previous =>
-        previous.filter(reaction =>
-          latest.some(item => item.id === reaction.id) === false
+    setVisibleReactions(previous => {
+      const merged = [...previous]
+
+      latest.forEach((reaction, index) => {
+        const reactionId =
+          reaction.id ||
+          `${reaction.userId || reaction.name || 'reaction'}-${reaction.emoji}-${index}`
+
+        if (!merged.some(item => item.id === reactionId)) {
+          merged.push({
+            ...reaction,
+            id: reactionId
+          })
+        }
+      })
+
+      return merged.slice(-5)
+    })
+
+    latest.forEach((reaction, index) => {
+      const reactionId =
+        reaction.id ||
+        `${reaction.userId || reaction.name || 'reaction'}-${reaction.emoji}-${index}`
+
+      if (reactionTimersRef.current.has(reactionId)) return
+
+      const timer = setTimeout(() => {
+        setVisibleReactions(previous =>
+          previous.filter(item => item.id !== reactionId)
         )
-      )
-    }, 5000)
 
-    return () => clearTimeout(timer)
+        reactionTimersRef.current.delete(reactionId)
+      }, 5000)
+
+      reactionTimersRef.current.set(reactionId, timer)
+    })
   }, [recentReactions])
 
   useEffect(() => {
-    if (!joined || meetingEnded) return
+    return () => {
+      reactionTimersRef.current.forEach(timer => clearTimeout(timer))
+      reactionTimersRef.current.clear()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!joined || meetingEnded) return undefined
 
     const timer = setInterval(() => {
-      setElapsedSeconds(prev => prev + 1)
+      setElapsedSeconds(previous => previous + 1)
     }, 1000)
 
     return () => clearInterval(timer)
@@ -217,13 +258,14 @@ const MeetingRoom = () => {
     }
   }, [messages, isChatOpen])
 
-  // Synchronize shared tools, but never let remote tools replace a local panel.
+  // Synchronize shared tools without replacing a participant's local tools.
   useEffect(() => {
-    if (activePanel && LOCAL_ONLY_TOOLS.has(activePanel)) {
-      return
-    }
+    const currentPanel = activePanelRef.current
+
+    if (LOCAL_ONLY_TOOLS.has(currentPanel)) return
 
     if (!activeTool) {
+      activePanelRef.current = null
       setActivePanel(null)
       dismissedToolRef.current = null
       return
@@ -236,8 +278,22 @@ const MeetingRoom = () => {
       return
     }
 
+    activePanelRef.current = activeTool
     setActivePanel(activeTool)
-  }, [activeTool, activePanel])
+  }, [activeTool])
+
+  // Close a participant's shared panel immediately when permission is revoked.
+  useEffect(() => {
+    if (canUseSharedTools) return
+
+    const currentPanel = activePanelRef.current
+
+    if (currentPanel && !LOCAL_ONLY_TOOLS.has(currentPanel)) {
+      dismissedToolRef.current = currentPanel
+      activePanelRef.current = null
+      setActivePanel(null)
+    }
+  }, [canUseSharedTools])
 
   useEffect(() => {
     return () => {
@@ -402,7 +458,6 @@ const MeetingRoom = () => {
   }
 
   const handleToggleChat = useCallback(() => {
-    setToolsOpen(false)
     setLeaveMenuOpen(false)
 
     if (!isChatOpen) {
@@ -413,11 +468,10 @@ const MeetingRoom = () => {
   }, [isChatOpen, toggleChat])
 
   const handleToggleParticipants = useCallback(() => {
-    setToolsOpen(false)
     setLeaveMenuOpen(false)
 
-    setParticipantsOpen(prev => {
-      const next = !prev
+    setParticipantsOpen(previous => {
+      const next = !previous
 
       if (next && isChatOpen) {
         toggleChat?.()
@@ -427,82 +481,142 @@ const MeetingRoom = () => {
     })
   }, [isChatOpen, toggleChat])
 
-  // Local tools are opened only in this browser.
-  // Shared tools are synchronized with the other participants.
+  // Switch directly between tools. No manual close is required.
   
-
 const handleToolSelect = useCallback(
-  tool => {
-    if (!tool) return
+  (tool, options = {}) => {
+    const currentTool = activePanelRef.current
 
-    const isLocalOnly = LOCAL_ONLY_TOOLS.has(tool)
+    setLeaveMenuOpen(false)
 
-    if (activePanel === tool) {
-      dismissedToolRef.current = tool
+    if (!tool || tool === currentTool) {
+      const currentIsShared =
+        Boolean(currentTool) && !LOCAL_ONLY_TOOLS.has(currentTool)
+
+      if (isHost && currentIsShared) {
+        const sent = selectTool?.(null)
+
+        if (!sent) {
+          toast.error('Unable to close shared tool. Check connection.')
+          return
+        }
+      }
+
+      dismissedToolRef.current = tool || currentTool || 'all'
+      activePanelRef.current = null
       setActivePanel(null)
-
-      if (!isLocalOnly && isHost) {
-        selectTool?.(null)
-      }
-    } else {
-      dismissedToolRef.current = null
-      setActivePanel(tool)
-
-      if (!isLocalOnly && isHost) {
-        selectTool?.(tool)
-      }
+      return
     }
 
-    setToolsOpen(false)
-    setLeaveMenuOpen(false)
+    const isLocalOnly =
+      options.localOnly !== undefined
+        ? options.localOnly
+        : LOCAL_ONLY_TOOLS.has(tool)
+
+    if (isLocalOnly) {
+      dismissedToolRef.current = null
+      activePanelRef.current = tool
+      setActivePanel(tool)
+      return
+    }
+
+    if (!canUseSharedTools) {
+      toast.error('Ask the host to allow shared meeting tools')
+      return
+    }
+
+    const sent = selectTool?.(tool)
+
+    if (!sent) {
+      toast.error('Unable to switch shared tool. Check connection.')
+      return
+    }
+
+    dismissedToolRef.current = null
+    activePanelRef.current = tool
+    setActivePanel(tool)
   },
-  [activePanel, selectTool, isHost]
+  [selectTool, isHost, canUseSharedTools]
 )
 
 
-
-  // Close a personal panel only on this user's screen.
   const dismissLocalTool = useCallback(() => {
-    dismissedToolRef.current = activePanel
-    setActivePanel(null)
-  }, [activePanel])
+    const currentTool = activePanelRef.current
 
-  // Host closes shared collaboration tools for everyone.
+    if (!LOCAL_ONLY_TOOLS.has(currentTool)) return
+
+    // Return to the active shared tool, if one exists.
+    const sharedTool =
+      activeTool && !LOCAL_ONLY_TOOLS.has(activeTool)
+        ? activeTool
+        : null
+
+    dismissedToolRef.current = sharedTool ? null : 'all'
+    activePanelRef.current = sharedTool
+    setActivePanel(sharedTool)
+  }, [activeTool])
+
   const closeToolForAll = useCallback(() => {
     if (!isHost) {
-      dismissLocalTool()
+      const currentTool = activePanelRef.current
+
+      if (LOCAL_ONLY_TOOLS.has(currentTool)) {
+        dismissLocalTool()
+      } else {
+        dismissedToolRef.current = currentTool || 'all'
+        activePanelRef.current = null
+        setActivePanel(null)
+      }
+
+      return
+    }
+
+    const sent = selectTool?.(null)
+
+    if (!sent) {
+      toast.error('Unable to close shared tool for everyone')
       return
     }
 
     dismissedToolRef.current = 'all'
+    activePanelRef.current = null
     setActivePanel(null)
-
-    try {
-      selectTool?.(null)
-    } catch (error) {
-      console.error('Failed to broadcast tool close:', error)
-    }
   }, [isHost, selectTool, dismissLocalTool])
 
   const handlePresentationClose = useCallback(() => {
     if (!isHost) {
-      dismissLocalTool()
+      dismissedToolRef.current = 'presentation'
+      activePanelRef.current = null
+      setActivePanel(null)
       return
     }
 
-    closeSharedPresentation?.()
+    const sent = closeSharedPresentation?.()
+
+    if (!sent) {
+      toast.error('Unable to close presentation')
+      return
+    }
+
     closeToolForAll()
   }, [
     isHost,
-    dismissLocalTool,
     closeSharedPresentation,
     closeToolForAll
   ])
 
   const handleClearWhiteboard = useCallback(() => {
-    if (!isHost) return
-    clearWhiteboard?.()
-  }, [isHost, clearWhiteboard])
+    if (!canUseSharedTools) {
+      toast.error('Ask the host to allow shared meeting tools')
+      return
+    }
+
+    const sent = clearWhiteboard?.()
+
+    if (!sent) {
+      toast.error('Unable to clear whiteboard')
+    }
+  }, [canUseSharedTools, clearWhiteboard])
 
   const handleSendMessage = async event => {
     event.preventDefault()
@@ -532,12 +646,54 @@ const handleToolSelect = useCallback(
   }
 
   const screenSharingParticipants = useMemo(
-    () =>
-      remoteUsers.filter(
-        participant => Boolean(participant.isScreenSharing)
-      ),
+    () => remoteUsers.filter(
+      participant => Boolean(participant.isScreenSharing)
+    ),
     [remoteUsers]
   )
+
+  const handleScreenSharePermission = useCallback(
+    participantId => {
+      if (!isHost || !participantId) return
+
+      const currentlyAllowed =
+        Boolean(screenSharePermissions[participantId])
+
+      const nextPermission = !currentlyAllowed
+      const sent = grantScreenShare?.(participantId, nextPermission)
+
+      if (!sent) {
+        toast.error('Unable to update participant permission')
+        return
+      }
+
+      toast.success(
+        nextPermission
+          ? 'Screen sharing and shared tools allowed'
+          : 'Screen sharing and shared tools permission revoked'
+      )
+    },
+    [isHost, screenSharePermissions, grantScreenShare]
+  )
+
+  const handleToggleScreenShare = useCallback(() => {
+    if (isScreenSharing) {
+      stopScreenShare?.()
+      return
+    }
+
+    if (!canUseSharedTools) {
+      toast.error('Ask the host to allow screen sharing')
+      return
+    }
+
+    startScreenShare?.()
+  }, [
+    isScreenSharing,
+    canUseSharedTools,
+    startScreenShare,
+    stopScreenShare
+  ])
 
   if (loading) {
     return (
@@ -588,7 +744,7 @@ const handleToolSelect = useCallback(
             className="flex shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-[#1e1f22] px-3 py-1 text-xs"
             title={
               collaborationConnected
-                ? 'End-to-end encrypted & connected'
+                ? 'Collaboration connected'
                 : 'Reconnecting collaboration...'
             }
           >
@@ -599,7 +755,7 @@ const handleToolSelect = useCallback(
               }
             />
             <span className="hidden font-medium text-[#bdc1c6] sm:inline">
-              {collaborationConnected ? 'Encrypted' : 'Connecting...'}
+              {collaborationConnected ? 'Connected' : 'Connecting...'}
             </span>
           </div>
 
@@ -638,8 +794,7 @@ const handleToolSelect = useCallback(
         </div>
       </header>
 
-      <main className="relative flex min-h-0 flex-1 flex-row items-stretch gap-3 overflow-hidden px-3 pb-24 pt-1 sm:px-5">
-        {/* GLOBAL INTERACTION DISPLAY */}
+      <main className="relative flex min-h-0 flex-1 flex-row items-stretch gap-3 overflow-hidden px-3 pb-40 pt-1 sm:px-5">
         <div className="pointer-events-none absolute right-5 top-4 z-[80] flex max-w-[260px] flex-col items-end gap-2">
           {visibleReactions.map(reaction => (
             <div
@@ -654,7 +809,6 @@ const handleToolSelect = useCallback(
           ))}
         </div>
 
-        {/* RAISED HANDS DISPLAY */}
         {raisedHands.length > 0 && (
           <div className="pointer-events-none absolute bottom-5 right-5 z-[80] max-h-40 w-60 overflow-y-auto rounded-2xl border border-amber-400/30 bg-[#202124]/95 p-3 shadow-xl backdrop-blur-md">
             <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-amber-300">
@@ -668,15 +822,12 @@ const handleToolSelect = useCallback(
                 className="flex items-center gap-2 border-t border-white/10 py-2 text-sm text-[#e8eaed]"
               >
                 <Hand size={14} className="shrink-0 text-amber-300" />
-                <span className="truncate">
-                  {hand.name || 'Participant'}
-                </span>
+                <span className="truncate">{hand.name || 'Participant'}</span>
               </div>
             ))}
           </div>
         )}
 
-        {/* ACTIVE POLL DISPLAY */}
         {sharedPoll && (
           <div className="pointer-events-none absolute bottom-5 left-5 z-[80] max-w-[min(90%,320px)] rounded-2xl border border-[#8ab4f8]/30 bg-[#202124]/95 p-3 shadow-xl backdrop-blur-md">
             <div className="flex items-center gap-2 text-sm font-semibold text-[#8ab4f8]">
@@ -774,9 +925,7 @@ const handleToolSelect = useCallback(
                 onUpdateLanguage={updateSharedLanguage}
               />
             ) : activePanel === 'transcription' ? (
-              <LiveTranscription
-                onClose={dismissLocalTool}
-              />
+              <LiveTranscription onClose={dismissLocalTool} />
             ) : activePanel === 'interactions' ? (
               <MeetingInteractions
                 onClose={dismissLocalTool}
@@ -1000,6 +1149,13 @@ const handleToolSelect = useCallback(
                         ? 'Presenting screen'
                         : 'In call'}
                     </p>
+                    {isHost && (
+                      <p className="mt-1 text-[11px] text-[#8ab4f8]">
+                        {screenSharePermissions[participant.userId]
+                          ? 'Screen sharing + shared tools allowed'
+                          : 'Screen sharing + shared tools blocked'}
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 text-[#bdc1c6]">
                     {participant.audioEnabled === false ? (
@@ -1013,6 +1169,23 @@ const handleToolSelect = useCallback(
                     ) : (
                       <Video size={15} />
                     )}
+                    {isHost && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleScreenSharePermission(participant.userId)
+                        }
+                        className={`ml-2 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                          screenSharePermissions[participant.userId]
+                            ? 'bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
+                            : 'bg-[#8ab4f8]/15 text-[#8ab4f8] hover:bg-[#8ab4f8]/25'
+                        }`}
+                      >
+                        {screenSharePermissions[participant.userId]
+                          ? 'Revoke'
+                          : 'Allow'}
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -1021,149 +1194,137 @@ const handleToolSelect = useCallback(
         )}
       </main>
 
-      <footer className="fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/10 bg-[#1e1f22]/95 px-3.5 py-2 shadow-2xl backdrop-blur-xl sm:px-4">
-        <span className="hidden px-2 font-mono text-xs text-[#9aa0a6] md:inline">
-          {formatDuration(elapsedSeconds)}
-        </span>
+      
+{/* Always-visible tools toolbar */}
+<div className="fixed bottom-[76px] left-1/2 z-[100] w-[min(96vw,1000px)] -translate-x-1/2">
+  <MeetingToolsPanel
+    activeTool={activePanel}
+    onSelectTool={handleToolSelect}
+    isHost={isHost}
+    canUseSharedTools={canUseSharedTools}
+  />
+</div>
+
+
+      
+{/* Main meeting controls */}
+<footer className="fixed bottom-3 left-1/2 z-[150] flex max-w-[96vw] -translate-x-1/2 items-center gap-2 rounded-full border border-white/10 bg-[#1e1f22]/95 px-3.5 py-2 shadow-2xl backdrop-blur-xl sm:px-4">
+  <span className="hidden px-2 font-mono text-xs text-[#9aa0a6] md:inline">
+    {formatDuration(elapsedSeconds)}
+  </span>
+
+  <button
+    type="button"
+    onClick={toggleAudio}
+    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${
+      audioEnabled
+        ? 'bg-[#282a2c] text-[#e8eaed] hover:bg-[#36393c]'
+        : 'bg-rose-600 text-white hover:bg-rose-700'
+    }`}
+    title={audioEnabled ? 'Mute microphone' : 'Unmute microphone'}
+  >
+    {audioEnabled ? <Mic size={19} /> : <MicOff size={19} />}
+  </button>
+
+  <button
+    type="button"
+    onClick={toggleVideo}
+    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${
+      videoEnabled
+        ? 'bg-[#282a2c] text-[#e8eaed] hover:bg-[#36393c]'
+        : 'bg-rose-600 text-white hover:bg-rose-700'
+    }`}
+    title={videoEnabled ? 'Turn off camera' : 'Turn on camera'}
+  >
+    {videoEnabled ? <Video size={19} /> : <VideoOff size={19} />}
+  </button>
+
+  <button
+    type="button"
+    onClick={handleToggleScreenShare}
+    disabled={!isScreenSharing && !canUseSharedTools}
+    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-40 ${
+      isScreenSharing
+        ? 'bg-[#1e8e3e] text-white'
+        : 'bg-[#282a2c] text-[#e8eaed] hover:bg-[#36393c]'
+    }`}
+    title={isScreenSharing ? 'Stop presenting' : 'Share screen'}
+  >
+    {isScreenSharing ? <MonitorOff size={19} /> : <MonitorUp size={19} />}
+  </button>
+
+  <button
+    type="button"
+    onClick={handleToggleChat}
+    className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${
+      isChatOpen
+        ? 'bg-[#8ab4f8] text-[#131314]'
+        : 'bg-[#282a2c] text-[#e8eaed] hover:bg-[#36393c]'
+    }`}
+    title="In-call messages"
+  >
+    <MessageSquare size={19} />
+    {unreadCount > 0 && !isChatOpen && (
+      <span className="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#8ab4f8] px-1 text-[10px] font-bold text-[#131314]">
+        {unreadCount}
+      </span>
+    )}
+  </button>
+
+  <button
+    type="button"
+    onClick={handleToggleParticipants}
+    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${
+      participantsOpen
+        ? 'bg-[#8ab4f8] text-[#131314]'
+        : 'bg-[#282a2c] text-[#e8eaed] hover:bg-[#36393c]'
+    }`}
+    title="People"
+  >
+    <Users size={19} />
+  </button>
+
+  <div className="relative z-[160] shrink-0">
+    <button
+      type="button"
+      onClick={() => {
+        if (isHost) {
+          setLeaveMenuOpen(previous => !previous)
+        } else {
+          leaveMeeting()
+        }
+      }}
+      className="flex h-11 items-center gap-1.5 rounded-full bg-rose-600 px-4 text-sm font-medium text-white shadow-md hover:bg-rose-700"
+      title="Leave call"
+    >
+      <PhoneOff size={18} />
+      {isHost && <MoreVertical size={15} />}
+    </button>
+
+    {isHost && leaveMenuOpen && (
+      <div className="absolute bottom-[58px] right-0 z-[200] w-56 overflow-hidden rounded-2xl border border-white/10 bg-[#282a2c] p-2 shadow-2xl">
+        <button
+          type="button"
+          onClick={leaveMeeting}
+          className="w-full rounded-xl px-3 py-3 text-left text-sm text-[#e8eaed] hover:bg-white/10"
+        >
+          Leave meeting
+        </button>
+
+        <div className="my-1 border-t border-white/10" />
 
         <button
           type="button"
-          onClick={toggleAudio}
-          className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
-            audioEnabled
-              ? 'bg-[#282a2c] text-[#e8eaed] hover:bg-[#36393c]'
-              : 'bg-rose-600 text-white hover:bg-rose-700'
-          }`}
-          title={audioEnabled ? 'Mute microphone' : 'Unmute microphone'}
+          onClick={endMeeting}
+          className="w-full rounded-xl px-3 py-3 text-left text-sm font-semibold text-rose-400 hover:bg-rose-500/15"
         >
-          {audioEnabled ? <Mic size={19} /> : <MicOff size={19} />}
+          End meeting for all
         </button>
+      </div>
+    )}
+  </div>
+</footer>
 
-        <button
-          type="button"
-          onClick={toggleVideo}
-          className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
-            videoEnabled
-              ? 'bg-[#282a2c] text-[#e8eaed] hover:bg-[#36393c]'
-              : 'bg-rose-600 text-white hover:bg-rose-700'
-          }`}
-          title={videoEnabled ? 'Turn off camera' : 'Turn on camera'}
-        >
-          {videoEnabled ? <Video size={19} /> : <VideoOff size={19} />}
-        </button>
-
-        <button
-          type="button"
-          onClick={isScreenSharing ? stopScreenShare : startScreenShare}
-          className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
-            isScreenSharing
-              ? 'bg-[#1e8e3e] text-white hover:bg-[#187532]'
-              : 'bg-[#282a2c] text-[#e8eaed] hover:bg-[#36393c]'
-          }`}
-          title={isScreenSharing ? 'Stop presenting' : 'Share screen'}
-        >
-          {isScreenSharing ? <MonitorOff size={19} /> : <MonitorUp size={19} />}
-        </button>
-
-        <button
-          type="button"
-          onClick={handleToggleChat}
-          className={`relative flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
-            isChatOpen
-              ? 'bg-[#8ab4f8] text-[#131314]'
-              : 'bg-[#282a2c] text-[#e8eaed] hover:bg-[#36393c]'
-          }`}
-          title="In-call messages"
-        >
-          <MessageSquare size={19} />
-          {unreadCount > 0 && !isChatOpen && (
-            <span className="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#8ab4f8] px-1 text-[10px] font-bold text-[#131314]">
-              {unreadCount}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={handleToggleParticipants}
-          className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
-            participantsOpen
-              ? 'bg-[#8ab4f8] text-[#131314]'
-              : 'bg-[#282a2c] text-[#e8eaed] hover:bg-[#36393c]'
-          }`}
-          title="People"
-        >
-          <Users size={19} />
-        </button>
-
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => {
-              setLeaveMenuOpen(false)
-              setToolsOpen(prev => !prev)
-            }}
-            className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
-              toolsOpen || activePanel
-                ? 'bg-[#8ab4f8] text-[#131314]'
-                : 'bg-[#282a2c] text-[#e8eaed] hover:bg-[#36393c]'
-            }`}
-            title="Collaboration tools"
-          >
-            <Wrench size={19} />
-          </button>
-
-          {toolsOpen && (
-            <div className="fixed bottom-20 left-1/2 z-40 w-[min(92vw,340px)] -translate-x-1/2 sm:absolute sm:bottom-14 sm:left-auto sm:right-0 sm:w-80 sm:translate-x-0">
-              <MeetingToolsPanel
-                activeTool={activePanel}
-                onSelectTool={handleToolSelect}
-                onClose={() => setToolsOpen(false)}
-                isHost={isHost}
-              />
-            </div>
-          )}
-        </div>
-
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => {
-              setToolsOpen(false)
-
-              if (isHost) {
-                setLeaveMenuOpen(prev => !prev)
-              } else {
-                leaveMeeting()
-              }
-            }}
-            className="flex h-11 items-center gap-1.5 rounded-full bg-rose-600 px-4 text-sm font-medium text-white shadow-md transition-colors hover:bg-rose-700"
-            title="Leave call"
-          >
-            <PhoneOff size={18} />
-            {isHost && <MoreVertical size={15} />}
-          </button>
-
-          {isHost && leaveMenuOpen && (
-            <div className="absolute bottom-14 right-0 w-48 rounded-2xl border border-white/10 bg-[#1e1f22] p-1.5 shadow-2xl">
-              <button
-                type="button"
-                onClick={leaveMeeting}
-                className="w-full rounded-xl px-3 py-2 text-left text-xs font-medium text-[#e8eaed] transition-colors hover:bg-white/10"
-              >
-                Leave meeting
-              </button>
-              <button
-                type="button"
-                onClick={endMeeting}
-                className="w-full rounded-xl px-3 py-2 text-left text-xs font-medium text-rose-400 transition-colors hover:bg-rose-500/15"
-              >
-                End meeting for all
-              </button>
-            </div>
-          )}
-        </div>
-      </footer>
     </div>
   )
 }

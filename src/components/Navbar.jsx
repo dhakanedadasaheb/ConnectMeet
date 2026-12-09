@@ -30,9 +30,9 @@ const Navbar = () => {
     <div className="w-full max-w-305 mx-auto bg-white/90 backdrop-blur xl:rounded-b-xl sticky top-0 px-6 z-40 py-4 flex items-center justify-between border border-slate-200">
       <div className="flex items-center gap-6">
         <Link to="/dashboard" className="flex items-center gap-1.5">
-          <img src="/logo.svg" alt="GoogleMeet logo" className="size-6.5" />
+          <img src="/logo.svg" alt="ConnectMeet logo" className="size-6.5" />
           <span className="text-2xl font-medium tracking-tight text-slate-900">
-            GoogleMeet.
+            ConnectMeet.
           </span>
         </Link>
 
