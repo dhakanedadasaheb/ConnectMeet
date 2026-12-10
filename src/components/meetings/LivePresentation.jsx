@@ -14,16 +14,14 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ReactPptxViewer } from '@extend-ai/react-pptx'
+import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { Document, Page, pdfjs } from 'react-pdf'
 
 import '@extend-ai/react-pptx/styles.css'
 import 'react-pdf/dist/Page/AnnotationLayer.css'
 import 'react-pdf/dist/Page/TextLayer.css'
 
-pdfjs.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs',
-  import.meta.url
-).toString()
+pdfjs.GlobalWorkerOptions.workerSrc = pdfjsWorker
 
 const DrawingCanvas = ({
   strokes,
@@ -123,7 +121,6 @@ const DrawingCanvas = ({
     if (tool === 'select' || !canvasRef.current) return
 
     event.preventDefault()
-
     canvasRef.current.setPointerCapture(event.pointerId)
 
     currentStrokeRef.current = {
@@ -183,9 +180,7 @@ const DrawingCanvas = ({
     const stroke = currentStrokeRef.current
     currentStrokeRef.current = null
 
-    if (
-      canvasRef.current?.hasPointerCapture(event.pointerId)
-    ) {
+    if (canvasRef.current?.hasPointerCapture(event.pointerId)) {
       canvasRef.current.releasePointerCapture(event.pointerId)
     }
 
@@ -211,6 +206,89 @@ const DrawingCanvas = ({
   )
 }
 
+/*
+ * Render PDF pages only when they are near the visible area.
+ * The placeholder keeps the document's scroll height stable.
+ */
+const LazyPdfPage = ({
+  pageNumber,
+  pageWidth,
+  pageRatio,
+  rootRef,
+  strokes,
+  tool,
+  color,
+  brushSize,
+  onAddStroke
+}) => {
+  const pageRef = useRef(null)
+  const [isVisible, setIsVisible] = useState(pageNumber === 1)
+
+  useEffect(() => {
+    const element = pageRef.current
+    const root = rootRef.current
+
+    if (!element || !root) return
+
+    if (!('IntersectionObserver' in window)) {
+      setIsVisible(true)
+      return
+    }
+
+    const observer = new IntersectionObserver(
+      entries => {
+        setIsVisible(entries.some(entry => entry.isIntersecting))
+      },
+      {
+        root,
+        rootMargin: '1200px 0px',
+        threshold: 0
+      }
+    )
+
+    observer.observe(element)
+
+    return () => observer.disconnect()
+  }, [rootRef])
+
+  const safeRatio = pageRatio > 0 ? pageRatio : 1 / 1.414
+
+  return (
+    <div
+      ref={pageRef}
+      className="relative mx-auto w-fit max-w-full bg-white shadow-2xl"
+      style={{
+        width: pageWidth,
+        aspectRatio: `${1 / safeRatio}`
+      }}
+    >
+      {isVisible && (
+        <>
+          <Page
+            pageNumber={pageNumber}
+            width={pageWidth}
+            renderTextLayer={false}
+            renderAnnotationLayer={false}
+            loading=""
+          />
+
+          <DrawingCanvas
+            strokes={strokes}
+            tool={tool}
+            color={color}
+            brushSize={brushSize}
+            onAddStroke={onAddStroke}
+          />
+        </>
+      )}
+
+      <div className="absolute -bottom-6 left-0 right-0 text-center text-xs text-slate-400">
+        Page {pageNumber}
+      </div>
+    </div>
+  )
+}
+
 const LivePresentation = ({
   onClose,
   isHost,
@@ -228,6 +306,7 @@ const LivePresentation = ({
   const scrollFrameRef = useRef(null)
 
   const [numPages, setNumPages] = useState(0)
+  const [pageSizes, setPageSizes] = useState([])
   const [pageWidth, setPageWidth] = useState(900)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -241,18 +320,32 @@ const LivePresentation = ({
   const strokes = sharedPresentation?.strokes || []
 
   useEffect(() => {
+    const container = scrollContainerRef.current
+    if (!container) return
+
     const updateWidth = () => {
-      setPageWidth(
-        Math.min(1000, Math.max(280, window.innerWidth - 100))
-      )
+      const availableWidth = container.clientWidth - 32
+      setPageWidth(Math.max(280, Math.min(1000, availableWidth)))
     }
 
     updateWidth()
 
-    window.addEventListener('resize', updateWidth)
+    const observer = new ResizeObserver(updateWidth)
+    observer.observe(container)
 
-    return () => window.removeEventListener('resize', updateWidth)
+    return () => observer.disconnect()
   }, [])
+
+  useEffect(() => {
+    setError('')
+    setNumPages(0)
+    setPageSizes([])
+    setLoading(Boolean(file && fileType === 'pdf'))
+
+    if (!file) {
+      setLoading(false)
+    }
+  }, [file, fileType])
 
   useEffect(() => {
     const container = scrollContainerRef.current
@@ -261,7 +354,7 @@ const LivePresentation = ({
 
     applyingRemoteScrollRef.current = true
 
-    const applyScroll = () => {
+    const frame = requestAnimationFrame(() => {
       const maxScroll = container.scrollHeight - container.clientHeight
       const ratio = Math.max(
         0,
@@ -273,10 +366,10 @@ const LivePresentation = ({
       requestAnimationFrame(() => {
         applyingRemoteScrollRef.current = false
       })
-    }
+    })
 
-    requestAnimationFrame(applyScroll)
-  }, [sharedPresentation?.scrollRatio, file, numPages])
+    return () => cancelAnimationFrame(frame)
+  }, [sharedPresentation?.scrollRatio, file, numPages, pageSizes])
 
   useEffect(() => {
     return () => {
@@ -301,9 +394,7 @@ const LivePresentation = ({
         ? container.scrollTop / maxScroll
         : 0
 
-      if (Math.abs(ratio - lastSentScrollRef.current) < 0.008) {
-        return
-      }
+      if (Math.abs(ratio - lastSentScrollRef.current) < 0.008) return
 
       lastSentScrollRef.current = ratio
       updatePresentationScroll?.(ratio)
@@ -318,15 +409,18 @@ const LivePresentation = ({
 
     setError('')
 
-    const extension = selectedFile.name.split('.').pop().toLowerCase()
+    const extension = selectedFile.name.split('.').pop()?.toLowerCase()
 
     if (!['pdf', 'ppt', 'pptx'].includes(extension)) {
       setError('Only PDF, PPT and PPTX files are supported.')
       return
     }
 
-    if (selectedFile.size > 15 * 1024 * 1024) {
-      setError('Presentation file must be 15 MB or smaller.')
+    if (
+      selectedFile.size === 0 ||
+      selectedFile.size > 15 * 1024 * 1024
+    ) {
+      setError('Presentation file must be between 1 byte and 15 MB.')
       return
     }
 
@@ -340,28 +434,62 @@ const LivePresentation = ({
       }
 
       setNumPages(0)
+      setPageSizes([])
       lastSentScrollRef.current = 0
 
       if (scrollContainerRef.current) {
         scrollContainerRef.current.scrollTop = 0
       }
     } catch (err) {
+      console.error('Presentation upload error:', err)
       setError(err.message || 'Unable to share presentation.')
     } finally {
       setLoading(false)
     }
   }
 
-  const handleDocumentLoad = ({ numPages: totalPages }) => {
+  const handleDocumentLoad = async pdf => {
+    const totalPages = pdf.numPages
+
     setNumPages(totalPages)
-    setLoading(false)
     setError('')
+
+    try {
+      const sizes = await Promise.all(
+        Array.from({ length: totalPages }, async (_, index) => {
+          const page = await pdf.getPage(index + 1)
+          const viewport = page.getViewport({ scale: 1 })
+
+          return {
+            width: viewport.width,
+            height: viewport.height,
+            ratio: viewport.height / viewport.width
+          }
+        })
+      )
+
+      setPageSizes(sizes)
+    } catch (err) {
+      console.error('PDF page size loading error:', err)
+
+      setPageSizes(
+        Array.from({ length: totalPages }, () => ({
+          width: 1,
+          height: 1.414,
+          ratio: 1.414
+        }))
+      )
+    }
+
+    setLoading(false)
   }
 
-  const handleDocumentError = error => {
-    console.error('PDF loading error:', error)
+  const handleDocumentError = err => {
+    console.error('PDF loading error:', err)
     setLoading(false)
-    setError('Unable to open this file. Please select another file.')
+    setError(
+      `Unable to open PDF: ${err?.message || 'Unknown PDF error'}`
+    )
   }
 
   const addStroke = (stroke, pageNumber) => {
@@ -419,7 +547,7 @@ const LivePresentation = ({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".pdf,.ppt,.pptx"
+          accept=".pdf,.ppt,.pptx,application/pdf"
           onChange={handleFileChange}
           className="hidden"
         />
@@ -554,7 +682,7 @@ const LivePresentation = ({
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-900/80">
             <div className="flex items-center gap-3 text-sm text-slate-200">
               <Loader2 className="animate-spin" size={22} />
-              Sharing presentation...
+              Loading presentation...
             </div>
           </div>
         )}
@@ -575,38 +703,26 @@ const LivePresentation = ({
               error=""
               className="flex w-full flex-col items-center gap-6"
             >
-              {Array.from(new Array(numPages), (_, index) => {
+              {Array.from({ length: numPages }, (_, index) => {
                 const pageNumber = index + 1
-
                 const pageStrokes = strokes.filter(
                   stroke => stroke.pageNumber === pageNumber
                 )
+                const pageRatio = pageSizes[index]?.ratio || 1.414
 
                 return (
-                  <div
+                  <LazyPdfPage
                     key={`page_${pageNumber}`}
-                    className="relative mx-auto w-fit max-w-full bg-white shadow-2xl"
-                  >
-                    <Page
-                      pageNumber={pageNumber}
-                      width={pageWidth}
-                      renderTextLayer
-                      renderAnnotationLayer
-                      loading=""
-                    />
-
-                    <DrawingCanvas
-                      strokes={pageStrokes}
-                      tool={tool}
-                      color={color}
-                      brushSize={brushSize}
-                      onAddStroke={stroke => addStroke(stroke, pageNumber)}
-                    />
-
-                    <div className="absolute -bottom-6 left-0 right-0 text-center text-xs text-slate-400">
-                      Page {pageNumber} of {numPages}
-                    </div>
-                  </div>
+                    pageNumber={pageNumber}
+                    pageWidth={pageWidth}
+                    pageRatio={pageRatio}
+                    rootRef={scrollContainerRef}
+                    strokes={pageStrokes}
+                    tool={tool}
+                    color={color}
+                    brushSize={brushSize}
+                    onAddStroke={stroke => addStroke(stroke, pageNumber)}
+                  />
                 )
               })}
             </Document>

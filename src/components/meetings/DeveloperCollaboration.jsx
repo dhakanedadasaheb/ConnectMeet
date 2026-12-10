@@ -90,7 +90,7 @@ const DeveloperCollaboration = ({
     return () => clearTimeout(editorTimer.current)
   }, [])
 
-  const updateCode = (value) => {
+  const updateCode = value => {
     setCode(value)
     setOutput('Code updated.')
 
@@ -106,7 +106,7 @@ const DeveloperCollaboration = ({
     }, 150)
   }
 
-  const handleLanguageChange = (event) => {
+  const handleLanguageChange = event => {
     const selectedLanguage = event.target.value
 
     setLanguage(selectedLanguage)
@@ -162,7 +162,9 @@ const DeveloperCollaboration = ({
     }
 
     if (language === 'sql') {
-      setOutput('SQL execution is not available yet. It requires a separate restricted database sandbox.')
+      setOutput(
+        'SQL execution is not available yet. It requires a separate restricted database sandbox.'
+      )
       return
     }
 
@@ -173,7 +175,9 @@ const DeveloperCollaboration = ({
       const token = await getToken()
 
       if (!token) {
-        throw new Error('Authentication token unavailable. Please sign in again.')
+        throw new Error(
+          'Authentication token unavailable. Please sign in again.'
+        )
       }
 
       const response = await fetch(API_URL, {
@@ -224,42 +228,42 @@ const DeveloperCollaboration = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3">
-      <div className="bg-slate-950 w-full max-w-6xl h-[90vh] rounded-2xl overflow-hidden shadow-2xl flex flex-col">
+    <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-3">
+      <div className="flex h-[90vh] max-h-[900px] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl">
 
-        <div className="flex items-center justify-between p-4 border-b border-slate-800">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-800 p-4">
           <div className="flex items-center gap-3">
-            <div className="bg-indigo-600 p-2 rounded-lg">
+            <div className="rounded-lg bg-indigo-600 p-2">
               <Code2 size={22} className="text-white" />
             </div>
 
             <div>
-              <h2 className="text-white font-semibold text-lg">
+              <h2 className="text-lg font-semibold text-white">
                 Developer Collaboration
               </h2>
 
-              <p className="text-slate-400 text-xs">
+              <p className="text-xs text-slate-400">
                 Collaborative coding workspace
               </p>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-white p-2"
+            className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white"
             aria-label="Close editor"
           >
             <X size={23} />
           </button>
         </div>
 
-        <div className="bg-slate-900 border-b border-slate-800 p-3 flex flex-wrap items-center justify-between gap-3">
-
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 p-3">
           <div className="flex items-center gap-3">
             <select
               value={language}
               onChange={handleLanguageChange}
-              className="bg-slate-800 text-white px-3 py-2 rounded-lg outline-none border border-slate-700"
+              className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-white outline-none"
             >
               {languageOptions.map(item => (
                 <option key={item.value} value={item.value}>
@@ -274,52 +278,55 @@ const DeveloperCollaboration = ({
           </div>
 
           <div className="flex flex-wrap gap-2">
-
             <button
+              type="button"
               onClick={handleReset}
-              className="flex items-center gap-2 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800 rounded-lg"
+              className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
             >
               <RotateCcw size={16} />
               Reset
             </button>
 
             <button
+              type="button"
               onClick={handleClear}
-              className="flex items-center gap-2 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800 rounded-lg"
+              className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
             >
               <Trash2 size={16} />
               Clear
             </button>
 
             <button
+              type="button"
               onClick={handleCopy}
-              className="flex items-center gap-2 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800 rounded-lg"
+              className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
             >
               <Copy size={16} />
               Copy
             </button>
 
             <button
+              type="button"
               onClick={handleDownload}
-              className="flex items-center gap-2 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800 rounded-lg"
+              className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
             >
               <Download size={16} />
               Download
             </button>
 
             <button
+              type="button"
               onClick={handleRun}
               disabled={running}
-              className="flex items-center gap-2 px-4 py-2 text-sm bg-green-600 hover:bg-green-700 disabled:opacity-50 text-white rounded-lg"
+              className="flex items-center gap-2 rounded-lg bg-green-600 px-4 py-2 text-sm text-white hover:bg-green-700 disabled:opacity-50"
             >
               <Play size={16} />
               {running ? 'Running...' : 'Run'}
             </button>
-
           </div>
         </div>
 
-        <div className="flex-1 min-h-0">
+        <div className="min-h-0 flex-1">
           <Editor
             height="100%"
             language={language}
@@ -338,17 +345,18 @@ const DeveloperCollaboration = ({
           />
         </div>
 
-        <div className="h-36 shrink-0 bg-black border-t border-slate-800 p-4 overflow-y-auto">
-          <div className="flex items-center gap-2 text-slate-300 mb-3">
+        <div className="flex h-40 shrink-0 flex-col overflow-hidden border-t border-slate-800 bg-black p-4">
+          <div className="mb-3 flex shrink-0 items-center gap-2 text-slate-300">
             <Terminal size={17} />
             <h3 className="text-sm font-semibold">Output</h3>
           </div>
 
-          <pre className="text-sm text-green-400 whitespace-pre-wrap">
-            {output}
-          </pre>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <pre className="whitespace-pre-wrap break-words text-sm text-green-400">
+              {output}
+            </pre>
+          </div>
         </div>
-
       </div>
     </div>
   )

@@ -52,7 +52,7 @@ const VideoGrid = ({
           <VideoTile
             key={`stage-${presenter.userId}`}
             stream={presenter.stream}
-            streamVersion={presenter.streamVersion || 0}
+            streamVersion={presenter.streamVersion || presenter.stream?.id || 0}
             name={presenter.name}
             muted={Boolean(presenter.isLocal)}
             audioEnabled={presenter.audioEnabled}
@@ -72,7 +72,11 @@ const VideoGrid = ({
               >
                 <VideoTile
                   stream={participant.stream}
-                  streamVersion={participant.streamVersion || 0}
+                  streamVersion={
+                    participant.streamVersion ||
+                    participant.stream?.id ||
+                    0
+                  }
                   name={participant.name}
                   muted={Boolean(participant.isLocal)}
                   audioEnabled={participant.audioEnabled}
@@ -108,7 +112,11 @@ const VideoGrid = ({
         >
           <VideoTile
             stream={participant.stream}
-            streamVersion={participant.streamVersion || 0}
+            streamVersion={
+              participant.streamVersion ||
+              participant.stream?.id ||
+              0
+            }
             name={participant.name}
             muted={Boolean(participant.isLocal)}
             audioEnabled={participant.audioEnabled}

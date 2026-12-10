@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 const WS_URL = import.meta.env.VITE_WS_URL || 'ws://localhost:8080/ws'
@@ -87,6 +86,7 @@ const useWebRTC = (
         ...data,
         meetingId: roomId
       }))
+
       return true
     } catch (error) {
       console.error('Signaling send error:', error)
@@ -212,7 +212,8 @@ const useWebRTC = (
     }
 
     if (!peer.getTransceivers().some(
-      transceiver => transceiver.sender?.track?.kind === 'video' ||
+      transceiver =>
+        transceiver.sender?.track?.kind === 'video' ||
         transceiver.receiver?.track?.kind === 'video'
     )) {
       peer.addTransceiver('video', { direction: 'sendrecv' })
@@ -521,42 +522,60 @@ const useWebRTC = (
           throw new Error('Camera and microphone are not supported')
         }
 
-        let cameraError = null
-
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
+        const [audioResult, videoResult] = await Promise.allSettled([
+          navigator.mediaDevices.getUserMedia({
             audio: AUDIO_CONSTRAINTS,
+            video: false
+          }),
+          navigator.mediaDevices.getUserMedia({
+            audio: false,
             video: VIDEO_CONSTRAINTS
           })
-        } catch (error) {
-          cameraError = error
-          console.warn('Combined camera/microphone request failed:', error)
+        ])
 
-          try {
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: AUDIO_CONSTRAINTS,
-              video: false
-            })
-          } catch (audioError) {
-            console.warn('Audio-only request failed:', audioError)
+        const audioStream =
+          audioResult.status === 'fulfilled'
+            ? audioResult.value
+            : null
 
-            try {
-              stream = await navigator.mediaDevices.getUserMedia({
-                audio: false,
-                video: VIDEO_CONSTRAINTS
-              })
-            } catch (videoError) {
-              throw new Error(
-                `Unable to access camera or microphone. ${videoError.message || ''}`
-              )
-            }
-          }
+        const videoStream =
+          videoResult.status === 'fulfilled'
+            ? videoResult.value
+            : null
 
-          if (stream && stream.getVideoTracks().length === 0) {
-            setMediaError(
-              `Camera unavailable: ${cameraError?.message || 'Camera access denied'}. Microphone is available.`
-            )
-          }
+        const tracks = [
+          ...(audioStream?.getAudioTracks() || []),
+          ...(videoStream?.getVideoTracks() || [])
+        ]
+
+        if (tracks.length === 0) {
+          const audioError =
+            audioResult.status === 'rejected'
+              ? audioResult.reason?.message
+              : ''
+
+          const videoError =
+            videoResult.status === 'rejected'
+              ? videoResult.reason?.message
+              : ''
+
+          throw new Error(
+            `Unable to access camera or microphone. ${audioError} ${videoError}`.trim()
+          )
+        }
+
+        stream = new MediaStream(tracks)
+
+        if (audioStream) {
+          audioStream.getTracks().forEach(track => {
+            if (!tracks.includes(track)) track.stop()
+          })
+        }
+
+        if (videoStream) {
+          videoStream.getTracks().forEach(track => {
+            if (!tracks.includes(track)) track.stop()
+          })
         }
 
         if (cancelled) {
@@ -576,10 +595,16 @@ const useWebRTC = (
         setAudioEnabled(hasAudio)
         setVideoEnabled(hasVideo)
 
-        if (hasVideo) {
+        if (!hasVideo && videoResult.status === 'rejected') {
+          setMediaError(
+            `Camera unavailable: ${videoResult.reason?.message || 'Camera access denied'}.`
+          )
+        } else if (!hasAudio && audioResult.status === 'rejected') {
+          setMediaError(
+            `Microphone unavailable: ${audioResult.reason?.message || 'Microphone access denied'}.`
+          )
+        } else {
           setMediaError('')
-        } else if (!cameraError) {
-          setMediaError('Camera is not available')
         }
 
         const token = await getToken()
@@ -803,6 +828,7 @@ const useWebRTC = (
 
     screenStreamRef.current = null
     screenSharingRef.current = false
+    screenStartRef.current = false
 
     setScreenStream(null)
     setIsScreenSharing(false)
@@ -833,114 +859,128 @@ const useWebRTC = (
     })
   }, [sendSignal])
 
-  const startScreenShare = useCallback(async () => {
-    if (screenStartRef.current || screenSharingRef.current) return false
+  // Keep getDisplayMedia as the first asynchronous operation.
+  // It must be called directly from the user's button click.
+  const startScreenShare = useCallback(() => {
+    if (screenStartRef.current || screenSharingRef.current) {
+      return Promise.resolve(false)
+    }
 
-    if (!isHostRef.current && !canScreenShareRef.current) {
-      setMediaError('Ask the host to allow screen sharing first')
-      return false
+    if (!canScreenShareRef.current) {
+      setMediaError('You do not have permission to share your screen.')
+      return Promise.resolve(false)
     }
 
     if (!navigator.mediaDevices?.getDisplayMedia) {
-      setMediaError('Screen sharing is not supported by this browser')
-      return false
+      setMediaError('Screen sharing is not supported by this browser.')
+      return Promise.resolve(false)
     }
 
     screenStartRef.current = true
-    let displayStream = null
+    setMediaError('')
+
+    let displayRequest
 
     try {
-      setMediaError('')
-
-      displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          frameRate: { ideal: 20, max: 30 },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 }
-        },
-        audio: false
+      // Do not put getToken(), fetch(), or another await before this call.
+      displayRequest = navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: true
       })
+    } catch (error) {
+      screenStartRef.current = false
+      setMediaError(error.message || 'Unable to start screen sharing.')
+      console.error('Screen sharing error:', error)
+      return Promise.resolve(false)
+    }
 
-      const screenTrack = displayStream.getVideoTracks()[0]
+    return displayRequest
+      .then(async stream => {
+        const screenTrack = stream.getVideoTracks()[0]
 
-      if (!screenTrack) {
-        throw new Error('Screen video track unavailable')
-      }
-
-      if (!isHostRef.current && !canScreenShareRef.current) {
-        throw new Error('Screen sharing permission was revoked by the host.')
-      }
-
-      screenStreamRef.current = displayStream
-      setScreenStream(displayStream)
-
-      const replacements = []
-
-      for (const [peerId, peer] of peersRef.current.entries()) {
-        let sender = getVideoSender(peer)
-
-        if (!sender) {
-          sender = peer.addTransceiver('video', {
-            direction: 'sendrecv'
-          }).sender
+        if (!screenTrack) {
+          stream.getTracks().forEach(track => track.stop())
+          throw new Error('No screen video track was selected.')
         }
 
-        replacements.push(
-          sender.replaceTrack(screenTrack).catch(error => {
-            console.error('Screen replacement failed:', peerId, error)
-            throw error
+        if (!canScreenShareRef.current) {
+          stream.getTracks().forEach(track => track.stop())
+          throw new Error('Screen sharing permission was revoked.')
+        }
+
+        const replaceTasks = []
+
+        peersRef.current.forEach(peer => {
+          const sender = getVideoSender(peer)
+
+          if (sender) {
+            replaceTasks.push(
+              sender.replaceTrack(screenTrack).catch(error => {
+                console.error('Screen track replace error:', error)
+                throw error
+              })
+            )
+          }
+        })
+
+        try {
+          await Promise.all(replaceTasks)
+        } catch (error) {
+          const cameraTrack =
+            localStreamRef.current?.getVideoTracks()[0] || null
+
+          const restoreTasks = []
+
+          peersRef.current.forEach(peer => {
+            const sender = getVideoSender(peer)
+
+            if (sender) {
+              restoreTasks.push(
+                sender.replaceTrack(cameraTrack).catch(restoreError => {
+                  console.error('Camera restore error:', restoreError)
+                })
+              )
+            }
           })
-        )
-      }
 
-      await Promise.all(replacements)
+          await Promise.all(restoreTasks)
+          stream.getTracks().forEach(track => track.stop())
+          throw error
+        }
 
-      if (!isHostRef.current && !canScreenShareRef.current) {
-        await stopScreenShare()
-        throw new Error('Screen sharing permission was revoked by the host.')
-      }
+        screenTrack.onended = () => {
+          stopScreenShareRef.current?.()
+        }
 
-      screenSharingRef.current = true
-      setIsScreenSharing(true)
+        screenStreamRef.current = stream
+        screenSharingRef.current = true
 
-      sendSignal({
-        type: 'screen-share-state',
-        isScreenSharing: true
+        setScreenStream(stream)
+        setIsScreenSharing(true)
+
+        sendSignal({
+          type: 'screen-share-state',
+          isScreenSharing: true
+        })
+
+        sendSignal({
+          type: 'participant-media',
+          audioEnabled: audioEnabledRef.current,
+          videoEnabled: videoEnabledRef.current,
+          isScreenSharing: true
+        })
+
+        return true
       })
-
-      sendSignal({
-        type: 'participant-media',
-        audioEnabled: audioEnabledRef.current,
-        videoEnabled: videoEnabledRef.current
+      .catch(error => {
+        console.error('Screen sharing error:', error)
+        setMediaError(error.message || 'Unable to share screen.')
+        return false
       })
-
-      screenTrack.onended = () => {
-        stopScreenShare()
-      }
-
-      return true
-    } catch (error) {
-      console.error('Screen sharing error:', error)
-
-      if (screenStreamRef.current) {
-        await stopScreenShare()
-      } else if (displayStream) {
-        displayStream.getTracks().forEach(track => track.stop())
-      }
-
-      if (error.name === 'NotAllowedError') {
-        setMediaError(
-          'Screen sharing cancelled. Select a screen and click Share.'
-        )
-      } else {
-        setMediaError(error.message || 'Unable to start screen sharing')
-      }
-
-      return false
-    } finally {
-      screenStartRef.current = false
-    }
-  }, [sendSignal, stopScreenShare, getVideoSender])
+      .finally(() => {
+        screenStartRef.current = false
+      })
+  }, [getVideoSender, sendSignal])
 
   return {
     localStream,

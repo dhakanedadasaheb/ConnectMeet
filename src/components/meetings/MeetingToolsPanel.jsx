@@ -67,7 +67,7 @@ const TOOLS = [
     label: 'Notes',
     icon: StickyNote,
     localOnly: false,
-    hostOnly: true
+    hostOnly: false
   },
   {
     id: 'recording',

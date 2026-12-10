@@ -260,40 +260,53 @@ const MeetingRoom = () => {
 
   // Synchronize shared tools without replacing a participant's local tools.
   useEffect(() => {
-    const currentPanel = activePanelRef.current
+  const currentPanel = activePanelRef.current
 
-    if (LOCAL_ONLY_TOOLS.has(currentPanel)) return
+  if (LOCAL_ONLY_TOOLS.has(currentPanel)) return
 
-    if (!activeTool) {
-      activePanelRef.current = null
-      setActivePanel(null)
-      dismissedToolRef.current = null
-      return
-    }
+  if (!activeTool) {
+    activePanelRef.current = null
+    setActivePanel(null)
+    dismissedToolRef.current = null
+    return
+  }
 
-    if (
-      dismissedToolRef.current === 'all' ||
-      dismissedToolRef.current === activeTool
-    ) {
-      return
-    }
+  if (
+    dismissedToolRef.current === 'all' ||
+    dismissedToolRef.current === activeTool
+  ) {
+    return
+  }
 
-    activePanelRef.current = activeTool
-    setActivePanel(activeTool)
-  }, [activeTool])
+  activePanelRef.current = activeTool
+  setActivePanel(activeTool)
+}, [activeTool])
 
   // Close a participant's shared panel immediately when permission is revoked.
-  useEffect(() => {
-    if (canUseSharedTools) return
+ // Keep an already-open presentation visible if permission changes.
+// Permission checks inside the collaboration hook still prevent unauthorized actions.
+useEffect(() => {
+  if (canUseSharedTools) return;
 
-    const currentPanel = activePanelRef.current
+  const currentPanel = activePanelRef.current;
 
-    if (currentPanel && !LOCAL_ONLY_TOOLS.has(currentPanel)) {
-      dismissedToolRef.current = currentPanel
-      activePanelRef.current = null
-      setActivePanel(null)
-    }
-  }, [canUseSharedTools])
+  // Presentation remains visible in read-only mode.
+  if (
+    currentPanel === 'presentation' ||
+    currentPanel === 'notes'
+  ) {
+    return;
+  }
+
+  if (
+    currentPanel &&
+    !LOCAL_ONLY_TOOLS.has(currentPanel)
+  ) {
+    dismissedToolRef.current = currentPanel;
+    activePanelRef.current = null;
+    setActivePanel(null);
+  }
+}, [canUseSharedTools]);
 
   useEffect(() => {
     return () => {
@@ -520,7 +533,10 @@ const handleToolSelect = useCallback(
       return
     }
 
-    if (!canUseSharedTools) {
+    // Meeting Notes are available to both host and participants.
+    const isNotes = tool === 'notes'
+
+    if (!canUseSharedTools && !isNotes) {
       toast.error('Ask the host to allow shared meeting tools')
       return
     }

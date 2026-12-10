@@ -5,7 +5,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 const WS_URL = import.meta.env.VITE_WS_URL || "ws://localhost:8080/ws";
 const MAX_RECONNECT_ATTEMPTS = 5;
 const MAX_PRESENTATION_SIZE = 15 * 1024 * 1024;
-const CHUNK_SIZE = 3000;
+
+// 24 KB raw data = 32 KB Base64, within backend chunk limit.
+const CHUNK_SIZE = 24 * 1024;
 
 const LOCAL_ONLY_TOOLS = new Set([
   "assistant",
@@ -66,12 +68,6 @@ const useMeetingCollaboration = (
 
   useEffect(() => {
     canUseSharedToolsRef.current = Boolean(canUseSharedTools);
-
-    if (!canUseSharedTools) {
-      setActiveTool(null);
-      setSharedPresentation(null);
-      incomingPresentationRef.current = null;
-    }
   }, [canUseSharedTools]);
 
   const sendMessage = useCallback((message) => {
@@ -106,31 +102,31 @@ const useMeetingCollaboration = (
   }, [sendMessage]);
 
   const selectTool = useCallback((tool) => {
-    if (tool && LOCAL_ONLY_TOOLS.has(tool)) {
-      return false;
-    }
-
-    if (tool && !SHARED_TOOLS.has(tool)) {
-      return false;
-    }
-
-    if (!canUseSharedToolsRef.current) {
-      return false;
-    }
+    if (tool && LOCAL_ONLY_TOOLS.has(tool)) return false;
+    if (tool && !SHARED_TOOLS.has(tool)) return false;
 
     const nextTool = tool || null;
 
-    const sent = sendSharedToolMessage({
+    if (nextTool === "notes") {
+      const sent = sendMessage({
+        type: "collaboration-tool",
+        tool: nextTool
+      });
+
+      if (sent) setActiveTool(nextTool);
+      return sent;
+    }
+
+    if (!canUseSharedToolsRef.current) return false;
+
+    const sent = sendMessage({
       type: "collaboration-tool",
       tool: nextTool
     });
 
-    if (sent) {
-      setActiveTool(nextTool);
-    }
-
+    if (sent) setActiveTool(nextTool);
     return sent;
-  }, [sendSharedToolMessage]);
+  }, [sendMessage]);
 
   const drawOnWhiteboard = useCallback((event) => {
     if (!event) return false;
@@ -152,27 +148,21 @@ const useMeetingCollaboration = (
       type: "whiteboard-clear"
     });
 
-    if (sent) {
-      setWhiteboardEvents([]);
-    }
-
+    if (sent) setWhiteboardEvents([]);
     return sent;
   }, [sendSharedToolMessage]);
 
   const updateSharedNotes = useCallback((notes) => {
     if (typeof notes !== "string") return false;
 
-    const sent = sendSharedToolMessage({
+    const sent = sendMessage({
       type: "shared-notes",
       notes
     });
 
-    if (sent) {
-      setSharedNotes(notes);
-    }
-
+    if (sent) setSharedNotes(notes);
     return sent;
-  }, [sendSharedToolMessage]);
+  }, [sendMessage]);
 
   const updateSharedCode = useCallback((code) => {
     if (typeof code !== "string") return false;
@@ -182,10 +172,7 @@ const useMeetingCollaboration = (
       code
     });
 
-    if (sent) {
-      setSharedCode(code);
-    }
-
+    if (sent) setSharedCode(code);
     return sent;
   }, [sendSharedToolMessage]);
 
@@ -197,14 +184,10 @@ const useMeetingCollaboration = (
       language
     });
 
-    if (sent) {
-      setSharedLanguage(language);
-    }
-
+    if (sent) setSharedLanguage(language);
     return sent;
   }, [sendSharedToolMessage]);
 
-  // Local interaction tools are intentionally not permission-gated.
   const sendReaction = useCallback((emoji) => {
     if (!emoji || !userIdRef.current) return false;
 
@@ -231,7 +214,6 @@ const useMeetingCollaboration = (
 
   const updateHand = useCallback((raised) => {
     const userId = userIdRef.current;
-
     if (!userId) return false;
 
     const nextRaised = Boolean(raised);
@@ -244,9 +226,7 @@ const useMeetingCollaboration = (
     if (!sent) return false;
 
     setRaisedHands(previous => {
-      const filtered = previous.filter(
-        hand => hand.userId !== userId
-      );
+      const filtered = previous.filter(hand => hand.userId !== userId);
 
       return nextRaised
         ? [...filtered, {
@@ -267,10 +247,7 @@ const useMeetingCollaboration = (
       poll
     });
 
-    if (sent) {
-      setSharedPoll(poll);
-    }
-
+    if (sent) setSharedPoll(poll);
     return sent;
   }, [sendMessage]);
 
@@ -293,10 +270,9 @@ const useMeetingCollaboration = (
       throw new Error("Only PDF, PPT and PPTX files are supported.");
     }
 
-    if (
-      !socketRef.current ||
-      socketRef.current.readyState !== WebSocket.OPEN
-    ) {
+    const socket = socketRef.current;
+
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
       throw new Error("Collaboration connection is not ready.");
     }
 
@@ -306,22 +282,11 @@ const useMeetingCollaboration = (
       throw new Error("Presentation permission was revoked.");
     }
 
-    const chunks = [];
-
-    for (let offset = 0; offset < bytes.length; offset += CHUNK_SIZE) {
-      const part = bytes.subarray(offset, offset + CHUNK_SIZE);
-      let binary = "";
-
-      for (let i = 0; i < part.length; i++) {
-        binary += String.fromCharCode(part[i]);
-      }
-
-      chunks.push(btoa(binary));
+    if (socketRef.current !== socket || socket.readyState !== WebSocket.OPEN) {
+      throw new Error("Collaboration connection was interrupted.");
     }
 
-    if (!canUseSharedToolsRef.current) {
-      throw new Error("Presentation permission was revoked.");
-    }
+    const totalChunks = Math.ceil(bytes.length / CHUNK_SIZE);
 
     const fileId =
       `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -331,13 +296,14 @@ const useMeetingCollaboration = (
       fileId,
       fileName: file.name,
       fileType: extension,
-      totalChunks: chunks.length
+      totalChunks
     });
 
     if (!started) {
       throw new Error("Unable to start presentation transfer.");
     }
 
+    // Show the local file immediately. Do not clear it if remote transfer fails.
     setSharedPresentation({
       fileId,
       file,
@@ -348,49 +314,65 @@ const useMeetingCollaboration = (
       strokes: []
     });
 
-    for (let index = 0; index < chunks.length; index++) {
-      while (
-        socketRef.current &&
-        socketRef.current.readyState === WebSocket.OPEN &&
-        socketRef.current.bufferedAmount > 1024 * 1024
-      ) {
-        await new Promise(resolve => setTimeout(resolve, 30));
+    for (let index = 0; index < totalChunks; index++) {
+      while (socket.bufferedAmount > 1024 * 1024) {
+        if (
+          !canUseSharedToolsRef.current ||
+          socketRef.current !== socket ||
+          socket.readyState !== WebSocket.OPEN
+        ) {
+          throw new Error("Presentation transfer interrupted.");
+        }
+
+        await new Promise(resolve => setTimeout(resolve, 20));
       }
 
       if (
         !canUseSharedToolsRef.current ||
-        !socketRef.current ||
-        socketRef.current.readyState !== WebSocket.OPEN
+        socketRef.current !== socket ||
+        socket.readyState !== WebSocket.OPEN
       ) {
-        setSharedPresentation(null);
-        throw new Error(
-          "Presentation transfer interrupted or permission revoked."
-        );
+        throw new Error("Presentation transfer interrupted.");
+      }
+
+      const start = index * CHUNK_SIZE;
+      const part = bytes.subarray(start, start + CHUNK_SIZE);
+
+      let binary = "";
+
+      for (let i = 0; i < part.length; i++) {
+        binary += String.fromCharCode(part[i]);
       }
 
       const sent = sendSharedToolMessage({
         type: "presentation-chunk",
         fileId,
         index,
-        content: chunks[index]
+        content: btoa(binary)
       });
 
       if (!sent) {
-        setSharedPresentation(null);
         throw new Error("Presentation transfer interrupted.");
+      }
+
+      // Yield periodically so the browser can process UI and socket events.
+      if (index % 8 === 7) {
+        await new Promise(resolve => setTimeout(resolve, 0));
       }
     }
 
-    if (!canUseSharedToolsRef.current) {
-      setSharedPresentation(null);
-      throw new Error("Presentation permission was revoked.");
+    if (
+      !canUseSharedToolsRef.current ||
+      socketRef.current !== socket ||
+      socket.readyState !== WebSocket.OPEN
+    ) {
+      throw new Error("Presentation transfer interrupted.");
     }
 
     if (!sendSharedToolMessage({
       type: "presentation-complete",
       fileId
     })) {
-      setSharedPresentation(null);
       throw new Error("Unable to finish presentation transfer.");
     }
 
@@ -458,10 +440,7 @@ const useMeetingCollaboration = (
     if (sent) {
       setSharedPresentation(previous =>
         previous
-          ? {
-              ...previous,
-              strokes: previous.strokes.slice(0, -1)
-            }
+          ? { ...previous, strokes: previous.strokes.slice(0, -1) }
           : previous
       );
     }
@@ -513,9 +492,7 @@ const useMeetingCollaboration = (
         cancelled ||
         intentionalCloseRef.current ||
         reconnectAttemptsRef.current >= MAX_RECONNECT_ATTEMPTS
-      ) {
-        return;
-      }
+      ) return;
 
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);
@@ -530,10 +507,7 @@ const useMeetingCollaboration = (
 
       reconnectTimerRef.current = setTimeout(() => {
         reconnectTimerRef.current = null;
-
-        if (!cancelled) {
-          connect();
-        }
+        if (!cancelled) connect();
       }, delay);
     };
 
@@ -580,15 +554,12 @@ const useMeetingCollaboration = (
               case "collaboration-tool":
                 if (data.tool && LOCAL_ONLY_TOOLS.has(data.tool)) break;
                 if (data.tool && !SHARED_TOOLS.has(data.tool)) break;
-
                 setActiveTool(data.tool || null);
                 break;
 
               case "whiteboard-draw":
                 if (data.event) {
-                  setWhiteboardEvents(previous =>
-                    [...previous, data.event]
-                  );
+                  setWhiteboardEvents(previous => [...previous, data.event]);
                 }
                 break;
 
@@ -597,15 +568,11 @@ const useMeetingCollaboration = (
                 break;
 
               case "shared-notes":
-                if (typeof data.notes === "string") {
-                  setSharedNotes(data.notes);
-                }
+                if (typeof data.notes === "string") setSharedNotes(data.notes);
                 break;
 
               case "shared-code":
-                if (typeof data.code === "string") {
-                  setSharedCode(data.code);
-                }
+                if (typeof data.code === "string") setSharedCode(data.code);
                 break;
 
               case "shared-language":
@@ -616,7 +583,6 @@ const useMeetingCollaboration = (
 
               case "interaction-hand": {
                 const participantId = data.senderId;
-
                 if (!participantId) break;
 
                 setRaisedHands(previous => {
@@ -631,7 +597,6 @@ const useMeetingCollaboration = (
                       }]
                     : filtered;
                 });
-
                 break;
               }
 
@@ -684,7 +649,6 @@ const useMeetingCollaboration = (
                   scrollRatio: 0,
                   strokes: []
                 });
-
                 break;
 
               case "presentation-chunk": {
@@ -700,7 +664,6 @@ const useMeetingCollaboration = (
                 ) {
                   transfer.chunks[data.index] = data.content;
                 }
-
                 break;
               }
 
@@ -709,10 +672,9 @@ const useMeetingCollaboration = (
 
                 if (!transfer || transfer.fileId !== data.fileId) break;
 
-                const incomplete = Array.from(
-                  { length: transfer.totalChunks },
-                  (_, index) => transfer.chunks[index]
-                ).some(chunk => typeof chunk !== "string");
+                const incomplete = transfer.chunks.some(
+                  chunk => typeof chunk !== "string"
+                );
 
                 if (incomplete) {
                   console.error("Presentation transfer is incomplete.");
@@ -749,23 +711,17 @@ const useMeetingCollaboration = (
                       : previous
                   );
                 } catch (error) {
-                  console.error(
-                    "Presentation reconstruction error:",
-                    error
-                  );
+                  console.error("Presentation reconstruction error:", error);
                 } finally {
                   incomingPresentationRef.current = null;
                 }
-
                 break;
               }
 
               case "presentation-page":
                 if (Number.isInteger(data.page) && data.page > 0) {
                   setSharedPresentation(previous =>
-                    previous
-                      ? { ...previous, currentPage: data.page }
-                      : previous
+                    previous ? { ...previous, currentPage: data.page } : previous
                   );
                 }
                 break;
@@ -776,10 +732,7 @@ const useMeetingCollaboration = (
                     previous
                       ? {
                           ...previous,
-                          scrollRatio: Math.max(
-                            0,
-                            Math.min(1, data.scrollRatio)
-                          )
+                          scrollRatio: Math.max(0, Math.min(1, data.scrollRatio))
                         }
                       : previous
                   );
@@ -790,10 +743,7 @@ const useMeetingCollaboration = (
                 if (data.stroke) {
                   setSharedPresentation(previous =>
                     previous
-                      ? {
-                          ...previous,
-                          strokes: [...previous.strokes, data.stroke]
-                        }
+                      ? { ...previous, strokes: [...previous.strokes, data.stroke] }
                       : previous
                   );
                 }
@@ -802,10 +752,7 @@ const useMeetingCollaboration = (
               case "presentation-undo":
                 setSharedPresentation(previous =>
                   previous
-                    ? {
-                        ...previous,
-                        strokes: previous.strokes.slice(0, -1)
-                      }
+                    ? { ...previous, strokes: previous.strokes.slice(0, -1) }
                     : previous
                 );
                 break;
@@ -835,7 +782,13 @@ const useMeetingCollaboration = (
           }
         };
 
-        socket.onclose = () => {
+        socket.onclose = event => {
+          console.warn(
+            "Collaboration WebSocket closed:",
+            event.code,
+            event.reason
+          );
+
           if (socketRef.current === socket) {
             socketRef.current = null;
             setConnected(false);
